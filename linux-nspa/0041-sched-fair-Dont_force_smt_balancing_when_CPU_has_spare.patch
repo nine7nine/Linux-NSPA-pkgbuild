@@ -17,14 +17,13 @@ case.
 Signed-off-by: Tim Chen <tim.c.chen@linux.intel.com>
 
 ---
- kernel/sched/fair.c | 23 +++++++++++------------
- 1 file changed, 11 insertions(+), 12 deletions(-)
+ 0 files changed
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index ef7490c4b8b4..7dd7c2d2367a 100644
+index 7e7c757..cd4077d 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -9460,14 +9460,15 @@ group_type group_classify(unsigned int imbalance_pct,
+@@ -11952,14 +11952,15 @@ group_type group_classify(unsigned int imbalance_pct,
  	if (sgs->group_asym_packing)
  		return group_asym_packing;
  
@@ -45,19 +44,19 @@ index ef7490c4b8b4..7dd7c2d2367a 100644
  
  	return group_has_spare;
  }
-@@ -9573,6 +9574,11 @@ static inline long sibling_imbalance(struct lb_env *env,
- 	if (env->idle == CPU_NOT_IDLE || !busiest->sum_nr_running)
+@@ -12063,6 +12064,11 @@ static inline long sibling_imbalance(struct lb_env *env,
+ 	if (!env->idle || !busiest->sum_nr_running)
  		return 0;
  
 +	/* Do not pull tasks off preferred group with spare capacity */
 +	if (busiest->group_type == group_has_spare &&
-+	    sched_asym_prefer(sds->busiest->asym_prefer_cpu, env->dst_cpu))
++	    sched_asym_prefer(READ_ONCE(sds->busiest->asym_prefer_cpu), env->dst_cpu))
 +		return 0;
 +
  	ncores_busiest = sds->busiest->cores;
  	ncores_local = sds->local->cores;
  
-@@ -10411,13 +10417,6 @@ static inline void calculate_imbalance(struct lb_env *env, struct sd_lb_stats *s
+@@ -13042,13 +13048,6 @@ static inline void calculate_imbalance(struct lb_env *env, struct sd_lb_stats *s
  		return;
  	}
  
@@ -68,9 +67,6 @@ index ef7490c4b8b4..7dd7c2d2367a 100644
 -		return;
 -	}
 -
- 	if (busiest->group_type == group_imbalanced) {
- 		/*
- 		 * In the group_imb case we cannot rely on group-wide averages
--- 
-2.32.0
-
+ #ifdef CONFIG_SCHED_CACHE
+ 	if (busiest->group_type == group_llc_balance) {
+ 		/* Move a task that prefer local LLC */

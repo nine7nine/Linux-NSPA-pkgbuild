@@ -1,59 +1,16 @@
---- a/mm/madvise.c
-+++ b/mm/madvise.c
-@@ -2224,26 +2224,33 @@ static int madvise_set_anon_name(struct
- int set_anon_vma_name(unsigned long addr, unsigned long size,
- 		      const char __user *uname)
- {
-+	char name[ANON_VMA_NAME_MAX_LEN] __aligned(sizeof(long));
- 	struct anon_vma_name *anon_name = NULL;
- 	struct mm_struct *mm = current->mm;
- 	int error;
- 
- 	if (uname) {
--		char *name, *pch;
-+		char *pch;
-+		long len;
- 
--		name = strndup_user(uname, ANON_VMA_NAME_MAX_LEN);
--		if (IS_ERR(name))
--			return PTR_ERR(name);
-+		len = strnlen_user(uname, sizeof(name));
-+		if (!len)
-+			return -EFAULT;
-+
-+		if (len > sizeof(name))
-+			return -EINVAL;
-+
-+		if (copy_from_user(name, uname, len))
-+			return -EFAULT;
-+
-+		name[len - 1] = '\0';
- 
- 		for (pch = name; *pch != '\0'; pch++) {
--			if (!is_valid_name_char(*pch)) {
--				kfree(name);
-+			if (!is_valid_name_char(*pch))
- 				return -EINVAL;
--			}
- 		}
- 		/* anon_vma has its own copy */
- 		anon_name = anon_vma_name_alloc(name);
--		kfree(name);
- 		if (!anon_name)
- 			return -ENOMEM;
- 	}
-
+diff --git a/drivers/gpu/drm/drm_bridge.c b/drivers/gpu/drm/drm_bridge.c
+index a52d5f5..ab36503 100644
 --- a/drivers/gpu/drm/drm_bridge.c
 +++ b/drivers/gpu/drm/drm_bridge.c
-@@ -1095,6 +1095,7 @@ drm_atomic_bridge_chain_select_bus_fmts(
- 	struct drm_encoder *encoder = bridge->encoder;
+@@ -1259,6 +1259,7 @@ drm_atomic_bridge_chain_select_bus_fmts(struct drm_bridge *bridge,
  	struct drm_bridge_state *last_bridge_state;
  	unsigned int i, num_out_bus_fmts = 0;
+ 	enum drm_connector_color_format fmt;
 +	u32 out_bus_fmts_onstack;
  	u32 *out_bus_fmts;
  	int ret = 0;
  
-@@ -1125,9 +1126,7 @@ drm_atomic_bridge_chain_select_bus_fmts(
+@@ -1289,9 +1290,7 @@ drm_atomic_bridge_chain_select_bus_fmts(struct drm_bridge *bridge,
  			return -ENOMEM;
  	} else {
  		num_out_bus_fmts = 1;
@@ -64,8 +21,8 @@
  
  		if (conn->display_info.num_bus_formats &&
  		    conn->display_info.bus_formats)
-@@ -1143,7 +1142,8 @@ drm_atomic_bridge_chain_select_bus_fmts(
- 			break;
+@@ -1327,7 +1326,8 @@ drm_atomic_bridge_chain_select_bus_fmts(struct drm_bridge *bridge,
+ 		}
  	}
  
 -	kfree(out_bus_fmts);
@@ -74,10 +31,11 @@
  
  	return ret;
  }
-
+diff --git a/fs/kernfs/file.c b/fs/kernfs/file.c
+index 8e0e90c..14205f7 100644
 --- a/fs/kernfs/file.c
 +++ b/fs/kernfs/file.c
-@@ -313,6 +313,7 @@ static ssize_t kernfs_fop_write_iter(str
+@@ -306,6 +306,7 @@ static ssize_t kernfs_fop_write_iter(struct kiocb *iocb, struct iov_iter *iter)
  	struct kernfs_open_file *of = kernfs_of(iocb->ki_filp);
  	ssize_t len = iov_iter_count(iter);
  	const struct kernfs_ops *ops;
@@ -85,7 +43,7 @@
  	char *buf;
  
  	if (of->atomic_write_len) {
-@@ -322,13 +323,17 @@ static ssize_t kernfs_fop_write_iter(str
+@@ -315,13 +316,17 @@ static ssize_t kernfs_fop_write_iter(struct kiocb *iocb, struct iov_iter *iter)
  		len = min_t(size_t, len, PAGE_SIZE);
  	}
  
@@ -110,7 +68,7 @@
  
  	if (copy_from_iter(buf, len, iter) != len) {
  		len = -EFAULT;
-@@ -362,7 +367,7 @@ static ssize_t kernfs_fop_write_iter(str
+@@ -355,7 +360,7 @@ static ssize_t kernfs_fop_write_iter(struct kiocb *iocb, struct iov_iter *iter)
  out_free:
  	if (buf == of->prealloc_buf)
  		mutex_unlock(&of->prealloc_mutex);
@@ -119,3 +77,43 @@
  		kfree(buf);
  	return len;
  }
+diff --git a/mm/madvise.c b/mm/madvise.c
+--- a/mm/madvise.c
++++ b/mm/madvise.c
+@@ -2214,26 +2214,27 @@
+ int set_anon_vma_name(unsigned long addr, unsigned long size,
+ 		      const char __user *uname)
+ {
++	char name[ANON_VMA_NAME_MAX_LEN] __aligned(sizeof(long));
+ 	struct anon_vma_name *anon_name = NULL;
+ 	struct mm_struct *mm = current->mm;
+ 	int error;
+ 
+ 	if (uname) {
+-		char *name, *pch;
+-
+-		name = strndup_user(uname, ANON_VMA_NAME_MAX_LEN);
+-		if (IS_ERR(name))
+-			return PTR_ERR(name);
++		char *pch;
++		long len;
++
++		len = strncpy_from_user(name, uname, sizeof(name));
++		if (len < 0)
++			return len;
++		if (len == sizeof(name))
++			return -EINVAL;
+ 
+ 		for (pch = name; *pch != '\0'; pch++) {
+-			if (!is_valid_name_char(*pch)) {
+-				kfree(name);
++			if (!is_valid_name_char(*pch))
+ 				return -EINVAL;
+-			}
+ 		}
+ 		/* anon_vma has its own copy */
+ 		anon_name = anon_vma_name_alloc(name);
+-		kfree(name);
+ 		if (!anon_name)
+ 			return -ENOMEM;
+ 	}

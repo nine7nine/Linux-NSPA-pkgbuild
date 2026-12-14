@@ -1,0 +1,162 @@
+From 084f441a519aeb98394518aa1660877ed7ac93b3 Mon Sep 17 00:00:00 2001
+From: Shakeel Butt <shakeel.butt@linux.dev>
+Date: Tue Nov 10 16:09:13 2026 -0800
+Subject: [PATCH] mm: mglru: splice all generations when reparenting a memcg
+
+Noah reported list_del corruption on single-node hosts running 7.2.11,
+which already has commit bf4ade7dbd76 ("memcg: keep folio's objcg same as
+its node").  The bad pointer is an MGLRU list head in a freed
+mem_cgroup_per_node:
+
+  slab mem_cgroup_per_node start ff31bfa36a3c9e00 pointer offset 528 size 1920
+  list_del corruption. next->prev should be ffacf881ccc70e08, but was ff31bfa36a3ca010. (next=ff31bfa36a3ca010)
+
+When a memcg goes offline, __lru_gen_reparent_memcg() moves its MGLRU
+lists to the parent.  It moves only the generations (gens) from min_seq to
+max_seq, and it puts each list at the same index in the parent.
+
+A folio's gen in folio->flags can be ahead of the list it is on.  In the
+parent, the same index can stand for an older gen, so the folio's gen can
+end up older than its list.  Once the parent's min_seq passes that gen,
+sort_folio() puts the folio on the list for max_seq + 1, where it stays
+until the next aging.
+
+If the parent goes offline before that aging, the folio is not moved to
+the grandparent.  It stays on the parent's list after the parent is freed,
+and the next list_del() on it touches freed memory.  This needs two
+cgroups on one branch to go offline one after the other, such as a
+container and then its pod.
+
+The parent always has MAX_NR_GENS gens at this point, so every index is
+valid in it.  Move all MAX_NR_GENS lists, not only the gens from min_seq
+to max_seq.
+
+A reproducer that drives these steps through the lru_gen debugfs file gets
+a KASAN use-after-free on the freed mem_cgroup_per_node without this
+patch, and no report with it.
+
+Link: https://lore.kernel.org/20261111000913.22943-1-shakeel.butt@linux.dev
+Fixes: f304652609ea ("mm: vmscan: prepare for reparenting MGLRU folios")
+Signed-off-by: Shakeel Butt <shakeel.butt@linux.dev>
+Signed-off-by: Andrew Morton <akpm@linux-foundation.org>
+Reported-by: Noah Feldt <noah@feldt.systems>
+Closes: https://lore.kernel.org/all/20261110132853.71228-1-noah@feldt.systems/
+Reviewed-by: Kairui Song <kasong@tencent.com>
+Reviewed-by: Baolin Wang <baolin.wang@linux.alibaba.com>
+Cc: Johannes Weiner <hannes@cmpxchg.org>
+Cc: David Hildenbrand <david@kernel.org>
+Cc: Qi Zheng <qi.zheng@linux.dev>
+Cc: Barry Song <baohua@kernel.org>
+Cc: Kairui Song <ryncsn@gmail.com>
+Cc: <stable@vger.kernel.org>
+
+ mm/vmscan.c |   12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+---
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 8776646..29fbb7a 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -4752,19 +4752,25 @@ void max_lru_gen_memcg(struct mem_cgroup *memcg, int nid)
+  * The same generation has different meanings in the parent and child memcg,
+  * so this compromise method will cause the LRU inversion problem. But as the
+  * system runs, this problem will be fixed automatically.
++ *
++ * Move all MAX_NR_GENS lists, not only the gens from min_seq to max_seq.
++ * An earlier reparenting can leave a folio whose gen is older than the list
++ * it is on. Once min_seq passes that gen, sort_folio() puts the folio on the
++ * list for max_seq + 1, where it stays until the next aging. If that list
++ * were skipped, the folio would stay behind on a memcg that is about to be
++ * freed. The parent has MAX_NR_GENS gens here, so every index is valid in it.
+  */
+ static void __lru_gen_reparent_memcg(struct lruvec *child_lruvec, struct lruvec *parent_lruvec,
+ 				     int zone, int type)
+ {
+ 	struct lru_gen_folio *child_lrugen, *parent_lrugen;
+ 	enum lru_list lru = type * LRU_INACTIVE_FILE;
+-	int i;
++	int gen;
+ 
+ 	child_lrugen = &child_lruvec->lrugen;
+ 	parent_lrugen = &parent_lruvec->lrugen;
+ 
+-	for (i = 0; i < get_nr_gens(child_lruvec, type); i++) {
+-		int gen = lru_gen_from_seq(child_lrugen->max_seq - i);
++	for (gen = 0; gen < MAX_NR_GENS; gen++) {
+ 		long nr_pages = child_lrugen->nr_pages[gen][type][zone];
+ 		int child_lru_active = lru_gen_is_active(child_lruvec, gen) ? LRU_ACTIVE : 0;
+ 		int parent_lru_active = lru_gen_is_active(parent_lruvec, gen) ? LRU_ACTIVE : 0;
+
+From 5b99c3309de70337f38bd6e6998ab8335c2758e4 Mon Sep 17 00:00:00 2001
+From: Hui Zhu <zhuhui@kylinos.cn>
+Date: Mon Nov 09 10:16:11 2026 +0800
+Subject: [PATCH] mm/mglru: fix a no-op lru_gen_clear_refs() call in lru_lazyfree()
+
+lru_lazyfree() calls lru_gen_clear_refs() after lruvec_del_folio(), but
+lru_gen_del_folio() has already cleared LRU_GEN_MASK, so folio_lru_gen()
+returns -1 and lru_gen_clear_refs() exits at its "gen < 0" check without
+clearing the refs or PG_workingset.
+
+A MADV_FREE folio therefore keeps the state it had before madvise(2),
+even though madvise_free_pte_range() has already cleared the accessed and
+dirty bits of its PTEs.  lru_gen_folio_seq() places it one generation
+younger, and PG_workingset puts it in the last tier, so sort_folio()
+promotes and protects it instead of evicting it and charges it to
+lrugen->protected[], which read_ctrl_pos() uses to balance anon against
+file reclaim.  __folio_inc_gen() clears the refs but not PG_workingset,
+so this repeats every time the folio reaches the oldest generation.  If
+the folio is redirtied first, ttu_anon_lazyfree_folio() keeps it and
+lru_gen_eviction() packs the stale state into the shadow entry, so a
+later refault is promoted to the youngest generation.
+
+Call lru_gen_clear_refs() while the folio is still on the generation
+list, as deactivate_file_folio() and folio_deactivate() already do.  Its
+return value only says whether the folio is in the oldest generation,
+which lru_lazyfree() does not need because it re-adds the folio below.
+Keep folio_clear_referenced() unconditional: the classic LRU needs it,
+and it also covers the folios that lru_gen_clear_refs() skips.
+
+Link: https://lore.kernel.org/20261109021611.22247-1-hui.zhu@linux.dev
+Fixes: cc8ec7be78ff ("mm/mglru: optimize deactivation")
+Signed-off-by: Hui Zhu <zhuhui@kylinos.cn>
+Signed-off-by: Andrew Morton <akpm@linux-foundation.org>
+Suggested-by: Barry Song <baohua@kernel.org>
+Reviewed-by: Barry Song <baohua@kernel.org>
+Reviewed-by: Liam R. Howlett (Google) <liam@infradead.org>
+Cc: David Hildenbrand <david@kernel.org>
+Cc: Lorenzo Stoakes <ljs@kernel.org>
+Cc: Vlastimil Babka <vbabka@kernel.org>
+Cc: Mike Rapoport <rppt@kernel.org>
+Cc: Suren Baghdasaryan <surenb@google.com>
+Cc: Michal Hocko <mhocko@suse.com>
+Cc: Yu Zhao <yuzhao@google.com>
+Cc: Kairui Song <kasong@tencent.com>
+Cc: <stable@vger.kernel.org>
+
+ mm/folio.c |    6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+---
+
+diff --git a/mm/folio.c b/mm/folio.c
+index 35e242b..ea3adb6 100644
+--- a/mm/folio.c
++++ b/mm/folio.c
+@@ -597,12 +597,10 @@ static void lru_lazyfree(struct lruvec *lruvec, struct folio *folio)
+ 	    folio_test_swapcache(folio) || folio_test_unevictable(folio))
+ 		return;
+ 
++	lru_gen_clear_refs(folio);
+ 	lruvec_del_folio(lruvec, folio);
+ 	folio_clear_active(folio);
+-	if (lru_gen_enabled())
+-		lru_gen_clear_refs(folio);
+-	else
+-		folio_clear_referenced(folio);
++	folio_clear_referenced(folio);
+ 	/*
+ 	 * Lazyfree folios are clean anonymous folios.  They have
+ 	 * the swapbacked flag cleared, to distinguish them from normal
+

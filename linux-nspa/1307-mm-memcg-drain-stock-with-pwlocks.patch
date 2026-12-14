@@ -1,0 +1,300 @@
+Linux-NSPA personal RT trial: drain memcg stocks with PW locks.
+
+Keep local charge-cache operations nonblocking and preserve their hardirq/NMI
+fallback. In PW mode, drain remote page/object stocks synchronously instead of
+queuing bound workers. Serialize direct remote access against CPU-down; retain
+legacy isolation and worker behavior when PW locks are disabled.
+
+Targets this Surface PREEMPT_RT configuration. RT lock sizes and hot offsets
+are unchanged; only cold owner-CPU metadata grows. Rare global drains now run
+on the caller, so runtime latency/performance require testing.
+
+Rebased for 7.3.4: preserve the upstream drain-flag fix already in the
+base. Synchronous PW drains return true outside RCU; only isolation
+skips return false, while an already queued worker retains flag ownership.
+
+--- a/mm/memcontrol.c
++++ b/mm/memcontrol.c
+@@ -45,6 +45,7 @@
+ #include <linux/export.h>
+ #include <linux/list.h>
+ #include <linux/mutex.h>
++#include <linux/pwlocks.h>
+ #include <linux/rbtree.h>
+ #include <linux/slab.h>
+ #include <linux/swapops.h>
+@@ -2044,38 +2045,37 @@
+ }
+ 
+ /*
+- * The value of NR_MEMCG_STOCK is selected to keep the cached memcgs and their
+- * nr_pages in a single cacheline. This may change in future.
++ * NR_MEMCG_STOCK keeps the hot fields within one cacheline with the native
++ * non-RT local lock. PW locks can enlarge that lock on non-RT; on RT the
++ * local lock already uses spinlock_t, and its size and hot-field offsets
++ * are unchanged by the PW union.
+  */
+ #define NR_MEMCG_STOCK 7
+ #define FLUSHING_CACHED_CHARGE	0
+ struct memcg_stock_pcp {
+-	local_trylock_t lock;
++	pw_trylock_t lock;
+ 	uint8_t nr_pages[NR_MEMCG_STOCK];
+ 	struct mem_cgroup *cached[NR_MEMCG_STOCK];
+ 
+-	struct work_struct work;
++	struct pw_struct work;
+ 	unsigned long flags;
+ 	uint8_t drain_idx;
+ };
+ 
+-static DEFINE_PER_CPU_ALIGNED(struct memcg_stock_pcp, memcg_stock) = {
+-	.lock = INIT_LOCAL_TRYLOCK(lock),
+-};
++static DEFINE_PER_CPU_ALIGNED(struct memcg_stock_pcp, memcg_stock);
+ 
+ /*
+  * NR_OBJ_STOCK is sized so the entire hot path of obj_stock_pcp
+  * (lock, accounting metadata, nr_bytes[] and cached[]) fits within a
+- * single 64-byte cache line on non-debug 64-bit builds. With 5 slots:
+- *   lock(1) + index(1) + node_id(2) + slab stats(4) + nr_bytes(10)
+- *   + pad(6) + cached(40) == 64 bytes.
++ * single 64-byte cache line on non-debug, non-RT 64-bit builds. The larger
++ * RT spinlock layout is preserved by the PW union.
+  * A CPU can thus consume/refill/account against five different objcgs
+  * (typically per-node variants of the same memcg) while incurring at
+  * most one cache miss on the stock.
+  */
+ #define NR_OBJ_STOCK 5
+ struct obj_stock_pcp {
+-	local_trylock_t lock;
++	pw_trylock_t lock;
+ 	int8_t index;
+ 	int16_t node_id;
+ 	int16_t nr_slab_reclaimable_b;
+@@ -2092,13 +2092,12 @@
+ #endif
+ 	struct obj_cgroup *cached[NR_OBJ_STOCK];
+ 
+-	struct work_struct work;
++	struct pw_struct work;
+ 	unsigned long flags;
+ 	uint8_t drain_idx;
+ };
+ 
+ static DEFINE_PER_CPU_ALIGNED(struct obj_stock_pcp, obj_stock) = {
+-	.lock = INIT_LOCAL_TRYLOCK(lock),
+ 	.index = -1,
+ 	.node_id = NUMA_NO_NODE,
+ };
+@@ -2129,7 +2128,7 @@
+ 	int i;
+ 
+ 	if (nr_pages > MEMCG_CHARGE_BATCH ||
+-	    !local_trylock(&memcg_stock.lock))
++	    !pw_trylock_local(&memcg_stock.lock))
+ 		return ret;
+ 
+ 	stock = this_cpu_ptr(&memcg_stock);
+@@ -2151,7 +2150,7 @@
+ 		break;
+ 	}
+ 
+-	local_unlock(&memcg_stock.lock);
++	pw_unlock_local(&memcg_stock.lock);
+ 
+ 	return ret;
+ }
+@@ -2192,36 +2191,49 @@
+ 		drain_stock(stock, i);
+ }
+ 
+-static void drain_local_memcg_stock(struct work_struct *dummy)
++static void drain_memcg_stock_work(struct work_struct *work)
+ {
+ 	struct memcg_stock_pcp *stock;
++	int cpu;
+ 
+ 	if (WARN_ONCE(!in_task(), "drain in non-task context"))
+ 		return;
+ 
+-	local_lock(&memcg_stock.lock);
+-
+-	stock = this_cpu_ptr(&memcg_stock);
++	if (pwlocks_enabled())
++		lockdep_assert_cpus_held();
++
++	/* A bound worker may migrate when its original CPU goes offline. */
++	migrate_disable();
++	cpu = pwlocks_enabled() ? pw_get_cpu(work) : smp_processor_id();
++	pw_lock(&memcg_stock.lock, cpu);
++	stock = per_cpu_ptr(&memcg_stock, cpu);
+ 	drain_stock_fully(stock);
+ 	clear_bit(FLUSHING_CACHED_CHARGE, &stock->flags);
+ 
+-	local_unlock(&memcg_stock.lock);
+-}
+-
+-static void drain_local_obj_stock(struct work_struct *dummy)
++	pw_unlock(&memcg_stock.lock, cpu);
++	migrate_enable();
++}
++
++static void drain_obj_stock_work(struct work_struct *work)
+ {
+ 	struct obj_stock_pcp *stock;
++	int cpu;
+ 
+ 	if (WARN_ONCE(!in_task(), "drain in non-task context"))
+ 		return;
+ 
+-	local_lock(&obj_stock.lock);
+-
+-	stock = this_cpu_ptr(&obj_stock);
++	if (pwlocks_enabled())
++		lockdep_assert_cpus_held();
++
++	migrate_disable();
++	cpu = pwlocks_enabled() ? pw_get_cpu(work) : smp_processor_id();
++	pw_lock(&obj_stock.lock, cpu);
++	stock = per_cpu_ptr(&obj_stock, cpu);
+ 	drain_obj_stock(stock);
+ 	clear_bit(FLUSHING_CACHED_CHARGE, &stock->flags);
+ 
+-	local_unlock(&obj_stock.lock);
++	pw_unlock(&obj_stock.lock, cpu);
++	migrate_enable();
+ }
+ 
+ static void refill_stock(struct mem_cgroup *memcg, unsigned int nr_pages)
+@@ -2243,7 +2255,7 @@
+ 	VM_WARN_ON_ONCE(mem_cgroup_is_root(memcg));
+ 
+ 	if (nr_pages > MEMCG_CHARGE_BATCH ||
+-	    !local_trylock(&memcg_stock.lock)) {
++	    !pw_trylock_local(&memcg_stock.lock)) {
+ 		/*
+ 		 * In case of larger than batch refill or unlikely failure to
+ 		 * lock the percpu memcg_stock.lock, uncharge memcg directly.
+@@ -2280,7 +2292,7 @@
+ 		WRITE_ONCE(stock->nr_pages[i], nr_pages);
+ 	}
+ 
+-	local_unlock(&memcg_stock.lock);
++	pw_unlock_local(&memcg_stock.lock);
+ }
+ 
+ static bool is_memcg_drain_needed(struct memcg_stock_pcp *stock,
+@@ -2306,8 +2318,14 @@
+ 	return flush;
+ }
+ 
+-static bool schedule_drain_work(int cpu, struct work_struct *work)
+-{
++static bool schedule_drain_work(int cpu, struct pw_struct *work)
++{
++	/* Remote PW drains take a sleeping spinlock on RT, outside RCU. */
++	if (pwlocks_enabled()) {
++		pw_queue_on(cpu, memcg_wq, work);
++		return true;
++	}
++
+ 	/*
+ 	 * Protect housekeeping cpumask read and work enqueue together
+ 	 * in the same RCU critical section so that later cpuset isolated
+@@ -2318,7 +2336,7 @@
+ 	if (cpu_is_isolated(cpu))
+ 		return false;
+ 
+-	queue_work_on(cpu, memcg_wq, work);
++	pw_queue_on(cpu, memcg_wq, work);
+ 	return true;
+ }
+ 
+@@ -2334,11 +2352,13 @@
+ 	if (!mutex_trylock(&percpu_charge_mutex))
+ 		return;
+ 	/*
+-	 * Notify other cpus that system-wide "drain" is running
+-	 * We do not care about races with the cpu hotplug because cpu down
+-	 * as well as workers from this path always operate on the local
+-	 * per-cpu data. CPU up doesn't touch memcg_stock at all.
++	 * PW drains access another CPU's stock directly. Keep that CPU online
++	 * until the synchronous drain completes, excluding the lockless
++	 * memcg_hotplug_cpu_dead() callback. Local-mode workers retain their
++	 * existing CPU-down serialization.
+ 	 */
++	if (pwlocks_enabled())
++		cpus_read_lock();
+ 	migrate_disable();
+ 	curcpu = smp_processor_id();
+ 	for_each_online_cpu(cpu) {
+@@ -2350,7 +2370,7 @@
+ 		    !test_and_set_bit(FLUSHING_CACHED_CHARGE,
+ 				      &memcg_st->flags)) {
+ 			if (cpu == curcpu)
+-				drain_local_memcg_stock(&memcg_st->work);
++				drain_memcg_stock_work(&memcg_st->work.work);
+ 			else if (!schedule_drain_work(cpu, &memcg_st->work))
+ 				clear_bit(FLUSHING_CACHED_CHARGE,
+ 					  &memcg_st->flags);
+@@ -2361,19 +2381,21 @@
+ 		    !test_and_set_bit(FLUSHING_CACHED_CHARGE,
+ 				      &obj_st->flags)) {
+ 			if (cpu == curcpu)
+-				drain_local_obj_stock(&obj_st->work);
++				drain_obj_stock_work(&obj_st->work.work);
+ 			else if (!schedule_drain_work(cpu, &obj_st->work))
+ 				clear_bit(FLUSHING_CACHED_CHARGE,
+ 					  &obj_st->flags);
+ 		}
+ 	}
+ 	migrate_enable();
++	if (pwlocks_enabled())
++		cpus_read_unlock();
+ 	mutex_unlock(&percpu_charge_mutex);
+ }
+ 
+ static int memcg_hotplug_cpu_dead(unsigned int cpu)
+ {
+-	/* no need for the local lock */
++	/* CPU is offline; cpus_read_lock() excludes remote PW drains. */
+ 	drain_obj_stock(&per_cpu(obj_stock, cpu));
+ 	drain_stock_fully(&per_cpu(memcg_stock, cpu));
+ 
+@@ -3237,7 +3259,7 @@
+ 
+ static struct obj_stock_pcp *trylock_stock(void)
+ {
+-	if (local_trylock(&obj_stock.lock))
++	if (pw_trylock_local(&obj_stock.lock))
+ 		return this_cpu_ptr(&obj_stock);
+ 
+ 	return NULL;
+@@ -3246,7 +3268,7 @@
+ static void unlock_stock(struct obj_stock_pcp *stock)
+ {
+ 	if (stock)
+-		local_unlock(&obj_stock.lock);
++		pw_unlock_local(&obj_stock.lock);
+ }
+ 
+ /* Call after __refill_obj_stock() so a slot for objcg exists in the stock */
+@@ -5709,10 +5731,13 @@
+ 	WARN_ON(!memcg_wq);
+ 
+ 	for_each_possible_cpu(cpu) {
+-		INIT_WORK(&per_cpu_ptr(&memcg_stock, cpu)->work,
+-			  drain_local_memcg_stock);
+-		INIT_WORK(&per_cpu_ptr(&obj_stock, cpu)->work,
+-			  drain_local_obj_stock);
++		struct memcg_stock_pcp *memcg_st = per_cpu_ptr(&memcg_stock, cpu);
++		struct obj_stock_pcp *obj_st = per_cpu_ptr(&obj_stock, cpu);
++
++		pw_trylock_init(&memcg_st->lock);
++		pw_trylock_init(&obj_st->lock);
++		INIT_PW(&memcg_st->work, drain_memcg_stock_work, cpu);
++		INIT_PW(&obj_st->work, drain_obj_stock_work, cpu);
+ 	}
+ 
+ 	memcg_size = struct_size_t(struct mem_cgroup, nodeinfo, nr_node_ids);

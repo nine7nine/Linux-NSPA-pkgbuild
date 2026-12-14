@@ -1,3 +1,5 @@
+diff --git a/drivers/base/base.h b/drivers/base/base.h
+index a5b7abc..ece49ab 100644
 --- a/drivers/base/base.h
 +++ b/drivers/base/base.h
 @@ -10,6 +10,7 @@
@@ -8,38 +10,29 @@
  #include <linux/notifier.h>
  
  /**
-@@ -110,12 +111,15 @@ struct driver_type {
-  *	the device; typically because it depends on another driver getting
-  *	probed first.
-  * @async_driver - pointer to device driver awaiting probe via async_probe
-+ * @shutdown_after - used during device shutdown to ensure correct shutdown
-+ *	ordering.
-  * @device - pointer back to the struct device that this structure is
-  * associated with.
-  * @driver_type - The type of the bound Rust driver.
-  * @dead - This device is currently either in the process of or has been
-  *	removed from the system. Any asynchronous events scheduled for this
-  *	device should exit without taking any action.
-+ * @async_shutdown_queued - indicates async shutdown is enqueued for this device
-  *
-  * Nothing outside of the driver core should ever touch these fields.
-  */
-@@ -128,11 +132,13 @@ struct device_private {
+@@ -101,6 +102,8 @@ struct driver_private {
+  * @async_driver: pointer to device driver awaiting probe via async_probe
+  * @deferred_probe_reason: capture the -EPROBE_DEFER message emitted with
+  *			   dev_err_probe() for later retrieval via debugfs
++ * @shutdown_after: cookie used to order device shutdown
++ * @async_shutdown_queued: async shutdown is queued for this device
+  * @device: pointer back to the struct device that this structure is
+  *	    associated with.
+  * @dead: This device is currently either in the process of or has been
+@@ -118,8 +121,10 @@ struct device_private {
  	struct list_head deferred_probe;
  	const struct device_driver *async_driver;
  	char *deferred_probe_reason;
 +	async_cookie_t shutdown_after;
  	struct device *device;
- #ifdef CONFIG_RUST
- 	struct driver_type driver_type;
- #endif
 -	u8 dead:1;
 +	u8 dead:1,
 +	   async_shutdown_queued:1;
  };
  #define to_device_private_parent(obj)	\
  	container_of(obj, struct device_private, knode_parent)
-
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+index 4c0c373..c72d863 100644
 --- a/drivers/base/core.c
 +++ b/drivers/base/core.c
 @@ -9,6 +9,7 @@
@@ -50,17 +43,18 @@
  #include <linux/blkdev.h>
  #include <linux/cleanup.h>
  #include <linux/cpufreq.h>
-@@ -4785,18 +4786,156 @@ out:
+@@ -4869,18 +4870,156 @@ out:
+ 	return error;
  }
- EXPORT_SYMBOL_GPL(device_change_owner);
  
 +static ASYNC_DOMAIN(sd_domain);
 +
 +static void shutdown_one_device(struct device *dev)
 +{
++	struct device *parent = dev->parent;
 +	/* hold lock to avoid race with probe/release */
-+	if (dev->parent && dev->bus && dev->bus->need_parent_lock)
-+		device_lock(dev->parent);
++	if (parent && dev->type && dev->type->need_parent_lock)
++		device_lock(parent);
 +	device_lock(dev);
 +
 +	/* Don't allow any more runtime suspends */
@@ -83,12 +77,11 @@
 +	}
 +
 +	device_unlock(dev);
-+	if (dev->parent && dev->bus && dev->bus->need_parent_lock)
-+		device_unlock(dev->parent);
++	if (parent && dev->type && dev->type->need_parent_lock)
++		device_unlock(parent);
 +
 +	put_device(dev);
-+	if (dev->parent)
-+		put_device(dev->parent);
++	put_device(parent);
 +}
 +
 +static bool device_wants_async_shutdown(struct device *dev)
@@ -174,7 +167,7 @@
  void device_shutdown(void)
  {
 -	struct device *dev, *parent;
-+	struct device *dev, *parent, *tmp;
++	struct device *dev, *tmp;
 +	LIST_HEAD(async_list);
 +	bool wait_for_async;
  
@@ -208,7 +201,16 @@
  	spin_lock(&devices_kset->list_lock);
  	/*
  	 * Walk the devices list backward, shutting down each in turn.
-@@ -4821,40 +4960,21 @@ void device_shutdown(void)
+@@ -4896,7 +5035,7 @@ void device_shutdown(void)
+ 		 * prevent it from being freed because parent's
+ 		 * lock is to be held
+ 		 */
+-		parent = get_device(dev->parent);
++		get_device(dev->parent);
+ 		get_device(dev);
+ 		/*
+ 		 * Make sure the device is off the kset list, in the
+@@ -4905,40 +5044,21 @@ void device_shutdown(void)
  		list_del_init(&dev->kobj.entry);
  		spin_unlock(&devices_kset->list_lock);
  
@@ -260,29 +262,11 @@
  }
  
  /*
-
---- a/include/linux/device/driver.h
-+++ b/include/linux/device/driver.h
-@@ -56,6 +56,7 @@ enum probe_type {
-  * @mod_name:	Used for built-in modules.
-  * @suppress_bind_attrs: Disables bind/unbind via sysfs.
-  * @probe_type:	Type of the probe (synchronous or asynchronous) to use.
-+ * @async_shutdown_enable: Enables devices to be shutdown asynchronously.
-  * @of_match_table: The open firmware table.
-  * @acpi_match_table: The ACPI match table.
-  * @probe:	Called to query the existence of a specific device,
-@@ -104,6 +105,7 @@ struct device_driver {
- 
- 	bool suppress_bind_attrs;	/* disables bind/unbind via sysfs */
- 	enum probe_type probe_type;
-+	bool async_shutdown_enable;
- 
- 	const struct of_device_id	*of_match_table;
- 	const struct acpi_device_id	*acpi_match_table;
-
+diff --git a/drivers/nvme/host/pci.c b/drivers/nvme/host/pci.c
+index 77317e5..9d78d4d 100644
 --- a/drivers/nvme/host/pci.c
 +++ b/drivers/nvme/host/pci.c
-@@ -4084,6 +4084,7 @@ static struct pci_driver nvme_driver = {
+@@ -4317,6 +4317,7 @@ static struct pci_driver nvme_driver = {
  	.shutdown	= nvme_shutdown,
  	.driver		= {
  		.probe_type	= PROBE_PREFER_ASYNCHRONOUS,
@@ -290,4 +274,23 @@
  #ifdef CONFIG_PM_SLEEP
  		.pm		= &nvme_dev_pm_ops,
  #endif
-
+diff --git a/include/linux/device/driver.h b/include/linux/device/driver.h
+index 768a133..b50ad30 100644
+--- a/include/linux/device/driver.h
++++ b/include/linux/device/driver.h
+@@ -58,6 +58,7 @@ enum probe_type {
+  * @mod_name:	Used for built-in modules.
+  * @suppress_bind_attrs: Disables bind/unbind via sysfs.
+  * @probe_type:	Type of the probe (synchronous or asynchronous) to use.
++ * @async_shutdown_enable: Enables devices to be shutdown asynchronously.
+  * @of_match_table: The open firmware table.
+  * @acpi_match_table: The ACPI match table.
+  * @probe:	Called to query the existence of a specific device,
+@@ -106,6 +107,7 @@ struct device_driver {
+ 
+ 	bool suppress_bind_attrs;	/* disables bind/unbind via sysfs */
+ 	enum probe_type probe_type;
++	bool async_shutdown_enable;
+ 
+ 	const struct of_device_id	*of_match_table;
+ 	const struct acpi_device_id	*acpi_match_table;

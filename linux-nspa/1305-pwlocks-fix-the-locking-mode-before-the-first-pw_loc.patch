@@ -1,0 +1,101 @@
+From dc28c698cf17c182939e106addcf8d204af54235 Mon Sep 17 00:00:00 2001
+From: NSPA port <nspa@localhost>
+Date: Sun, 8 Nov 2026 22:08:28 +0000
+Subject: [PATCH 5/5] pwlocks: fix the locking mode before the first pw_lock_t
+ is used
+
+pwlocks_init() runs as a late_initcall and may flip the pw_sl static key
+when CPU isolation is enabled. By then every pw_lock_t has already been
+initialized and is in use:
+
+ - A lock initialized through one union member (local_lock_t or
+   spinlock_t) is then used as the other. On !PREEMPT_RT these are
+   different types, which breaks with lockdep or DEBUG_SPINLOCK.
+ - A pw_lock()/pw_unlock() pair that straddles the switch is unbalanced.
+   On PREEMPT_RT, local_lock() pairs with migrate_disable() but the
+   spinlock mode of pw_unlock() does not call migrate_enable().
+
+Decide the mode from mm_core_init() instead, before kmem_cache_init()
+and the LRU/mlock batch lock initialization. pwlocks=, nohz_full= and
+isolcpus= are all parsed earlier in start_kernel(), so the result is the
+same, and the mode never changes once locks exist.
+---
+ include/linux/pwlocks.h |  4 ++++
+ kernel/pwlocks.c        | 14 ++++++++------
+ mm/mm_init.c            |  7 ++++++-
+ 3 files changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/include/linux/pwlocks.h b/include/linux/pwlocks.h
+index 3d7962165..878b35a77 100644
+--- a/include/linux/pwlocks.h
++++ b/include/linux/pwlocks.h
+@@ -70,8 +70,12 @@ struct pw_struct {
+ #define INIT_PW(pw, func, c)				\
+ 	INIT_WORK(&(pw)->work, (func))
+ 
++static inline void pwlocks_init_early(void) { }
++
+ #else /* CONFIG_PWLOCKS */
+ 
++void __init pwlocks_init_early(void);
++
+ DECLARE_STATIC_KEY_MAYBE(CONFIG_PWLOCKS_DEFAULT, pw_sl);
+ 
+ typedef union {
+diff --git a/kernel/pwlocks.c b/kernel/pwlocks.c
+index 1ebf5cb97..0c390df69 100644
+--- a/kernel/pwlocks.c
++++ b/kernel/pwlocks.c
+@@ -32,16 +32,18 @@ __setup("pwlocks=", pwlocks_setup);
+ 
+ /*
+  * Enable PWLOCKS if CPUs want to avoid kernel noise.
++ *
++ * Called from mm_core_init(), before any pw_lock_t is initialized or used.
++ * The command line (pwlocks=, nohz_full=, isolcpus=) has been parsed by
++ * then, so the mode is final here and never changes at runtime: a lock
++ * initialized as one union member is never used as the other, and no
++ * pw_lock()/pw_unlock() pair can straddle a mode switch.
+  */
+-static int __init pwlocks_init(void)
++void __init pwlocks_init_early(void)
+ {
+ 	if (pwlocks_param_specified)
+-		return 0;
++		return;
+ 
+ 	if (housekeeping_enabled(HK_TYPE_KERNEL_NOISE))
+ 		static_branch_enable(&pw_sl);
+-
+-	return 0;
+ }
+-
+-late_initcall(pwlocks_init);
+diff --git a/mm/mm_init.c b/mm/mm_init.c
+index 2518ffdfc..3bed69767 100644
+--- a/mm/mm_init.c
++++ b/mm/mm_init.c
+@@ -32,6 +32,7 @@
+ #include <linux/vmstat.h>
+ #include <linux/kexec_handover.h>
+ #include <linux/hugetlb.h>
++#include <linux/pwlocks.h>
+ #include "internal.h"
+ #include "mm_init.h"
+ #include "page_alloc.h"
+@@ -2645,7 +2646,11 @@ void __init mm_core_init(void)
+ 	arch_mm_preinit();
+ 	init_zero_page_pfn();
+ 
+-	/* Before the first folio can be added to an LRU or mlock batch. */
++	/*
++	 * Fix the per-CPU work locking mode before the first pw_lock_t is
++	 * initialized (here and in kmem_cache_init()) or used.
++	 */
++	pwlocks_init_early();
+ 	folio_batch_locks_init();
+ 	mlock_init();
+ 
+-- 
+2.43.0
+

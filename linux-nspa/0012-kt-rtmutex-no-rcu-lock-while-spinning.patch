@@ -13,14 +13,13 @@ to elapse.
 
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
 ---
- kernel/locking/rtmutex.c | 26 ++++++++++++++++++--------
- 1 file changed, 18 insertions(+), 8 deletions(-)
+ 0 files changed
 
 diff --git a/kernel/locking/rtmutex.c b/kernel/locking/rtmutex.c
-index 68306b2ca439..eaae80138965 100644
+index 4728631..a4446b6 100644
 --- a/kernel/locking/rtmutex.c
 +++ b/kernel/locking/rtmutex.c
-@@ -969,11 +969,11 @@ static bool rtmutex_spin_on_owner(struct rt_mutex *lock,
+@@ -1498,11 +1498,11 @@ static bool rtmutex_spin_on_owner(struct rt_mutex_base *lock,
  {
  	bool res = true;
  
@@ -29,23 +28,19 @@ index 68306b2ca439..eaae80138965 100644
 -		/* If owner changed, trylock again. */
 -		if (owner != rt_mutex_owner(lock))
 -			break;
-+		bool on_cpu, same_owner;
++		bool on_cpu = false, same_owner;
 +
 +		rcu_read_lock();
 +		same_owner = owner == rt_mutex_owner(lock);
  		/*
  		 * Ensure that @owner is dereferenced after checking that
  		 * the lock owner still matches @owner. If that fails,
-@@ -981,6 +981,18 @@ static bool rtmutex_spin_on_owner(struct rt_mutex *lock,
+@@ -1510,6 +1510,14 @@ static bool rtmutex_spin_on_owner(struct rt_mutex_base *lock,
  		 * the rcu_read_lock() ensures the memory stays valid.
  		 */
  		barrier();
-+		if (same_owner) {
-+			if (vcpu_is_preempted(task_cpu(owner)))
-+				on_cpu = false;
-+			else
-+				on_cpu = owner->on_cpu;
-+		}
++		if (same_owner)
++			on_cpu = owner_on_cpu(owner);
 +		rcu_read_unlock();
 +
 +		/* If owner changed, trylock again. */
@@ -55,13 +50,13 @@ index 68306b2ca439..eaae80138965 100644
  		/*
  		 * Stop spinning when:
  		 *  - the lock owner has been scheduled out
-@@ -1382,14 +1394,13 @@ static bool rtmutex_spin_on_owner(struct
+@@ -1518,14 +1526,13 @@ static bool rtmutex_spin_on_owner(struct rt_mutex_base *lock,
  		 *    for CONFIG_PREEMPT_RCU=y)
  		 *  - the VCPU on which owner runs is preempted
  		 */
 -		if (!owner_on_cpu(owner) || need_resched() ||
 +		if (!on_cpu || need_resched() ||
- 		    !rt_mutex_waiter_is_top_waiter(lock, waiter)) {
+ 		    !data_race(rt_mutex_waiter_is_top_waiter(lock, waiter))) {
  			res = false;
  			break;
  		}
@@ -71,4 +66,3 @@ index 68306b2ca439..eaae80138965 100644
  	return res;
  }
  #else
-

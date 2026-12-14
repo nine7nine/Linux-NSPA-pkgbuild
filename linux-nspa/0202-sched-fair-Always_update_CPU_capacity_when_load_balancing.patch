@@ -15,15 +15,13 @@ order to improve opportunistic task placement decisions.
 
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
 ---
- kernel/sched/fair.c  | 10 +---------
- kernel/sched/sched.h |  1 -
- 2 files changed, 1 insertion(+), 10 deletions(-)
+ 0 files changed
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 193e4f17baa55..9acf15b627950 100644
+index 209ec6f..9bf3d49 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -8905,11 +8905,6 @@ void update_group_capacity(struct sched_domain *sd, int cpu)
+@@ -11774,11 +11774,6 @@ void update_group_capacity(struct sched_domain *sd, int cpu)
  	struct sched_domain *child = sd->child;
  	struct sched_group *group, *sdg = sd->groups;
  	unsigned long capacity, min_capacity, max_capacity;
@@ -35,27 +33,26 @@ index 193e4f17baa55..9acf15b627950 100644
  
  	if (!child) {
  		update_cpu_capacity(sd, cpu);
-@@ -9741,10 +9736,7 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
- 		if (local_group) {
+@@ -12964,9 +12959,7 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
  			sds->local = sg;
  			sgs = local;
--
+ 
 -			if (env->idle != CPU_NEWLY_IDLE ||
 -			    time_after_eq(jiffies, sg->sgc->next_update))
 -				update_group_capacity(env->sd, env->dst_cpu);
 +			update_group_capacity(env->sd, env->dst_cpu);
  		}
  
- 		update_sg_lb_stats(env, sg, sgs, &sg_status);
+ 		update_sg_lb_stats(env, sds, sg, sgs, &sg_overloaded);
 diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
-index a09b36e908fcc..e2c4028faa355 100644
+index 4c25fbe..b1fe80f 100644
 --- a/kernel/sched/sched.h
 +++ b/kernel/sched/sched.h
-@@ -1835,7 +1835,6 @@ struct sched_group_capacity {
+@@ -2255,7 +2255,6 @@ struct sched_group_capacity {
  	unsigned long		capacity;
  	unsigned long		min_capacity;		/* Min per-CPU capacity in group */
  	unsigned long		max_capacity;		/* Max per-CPU capacity in group */
 -	unsigned long		next_update;
  	int			imbalance;		/* XXX unrelated to capacity but shared group state */
  
- #ifdef CONFIG_SCHED_DEBUG
+ 	int			id;

@@ -28,124 +28,10 @@ Functionally identical; verified byte-identical post-1006 sources
 (see project_ntsync_patches_drifted_from_fixwork.md).
 
 ---
---- a/include/uapi/linux/ntsync.h
-+++ b/include/uapi/linux/ntsync.h
-@@ -35,9 +35,12 @@
- 	__u32 flags;
- 	__u32 owner;
- 	__u32 alert;
--	__u32 pad;
-+	__u32 uring_fd;
- };
- 
-+/* Sentinel value written to args.index when uring_fd fires. */
-+#define NTSYNC_INDEX_URING_READY	0xFFFFFFFEu
-+
- #define NTSYNC_MAX_WAIT_COUNT 64
- 
- #define NTSYNC_IOC_CREATE_SEM		_IOW ('N', 0x80, struct ntsync_sem_args)
-@@ -56,4 +59,101 @@
- #define NTSYNC_IOC_MUTEX_READ		_IOR ('N', 0x8c, struct ntsync_mutex_args)
- #define NTSYNC_IOC_EVENT_READ		_IOR ('N', 0x8d, struct ntsync_event_args)
- 
-+/*
-+ * NSPA: PI-aware event signal.
-+ *
-+ * Like NTSYNC_IOC_EVENT_SET but atomically applies a priority boost
-+ * (via sched_setattr_nocheck, PREEMPT_RT-safe) to the first waiter
-+ * currently blocked on this event.  Used by cross-thread SendMessage
-+ * bypass to propagate sender RT priority to the message handler.
-+ *
-+ * Boost is auto-released at the target's next ntsync_wait_* entry.
-+ * Multiple EVENT_SET_PI calls against the same target stack the
-+ * boost-count; a single drain on wait re-entry clears them.
-+ */
-+struct ntsync_event_set_pi_args {
-+	__u32 flags;    /* reserved, must be 0 */
-+	__u32 policy;   /* SCHED_FIFO or SCHED_RR */
-+	__u32 prio;     /* sched_priority 1..99 */
-+	__u32 __pad;
-+};
-+
-+#define NTSYNC_IOC_EVENT_SET_PI		_IOW ('N', 0x8e, struct ntsync_event_set_pi_args)
-+
-+/*
-+ * NSPA: Kernel-mediated request/reply channel.
-+ *
-+ * A channel is a bounded mailbox with a kernel-side priority queue.
-+ * Senders post requests with a priority and block until a reply arrives.
-+ * A receiver pops the highest-priority pending request, dispatches it
-+ * in user space, and signals completion via REPLY.  Priority inheritance
-+ * is atomic: SEND boosts the blocked receiver to the sender's priority,
-+ * and RECV further auto-boosts the receiver to the popped request's
-+ * priority for the duration of the handler.  Drain happens at REPLY and
-+ * at the next RECV (mirroring EVENT_SET_PI's drain-on-wait pattern).
-+ *
-+ * Replaces the user-space futex + manual sched_setscheduler request_shm
-+ * IPC used by Wine-NSPA's wineserver fast path.  One channel per
-+ * wineserver-client process.  Payload offsets are opaque to the kernel —
-+ * conventionally indices into a per-process shared-memory region the
-+ * client and server both map.
-+ *
-+ * State machine per entry:
-+ *   PENDING   — in the priority tree, sender blocked on entry->wq
-+ *   DISPATCHED — popped by RECV, sender still blocked
-+ *   REPLIED   — REPLY signalled; sender woken; entry freed by sender
-+ */
-+struct ntsync_channel_create_args {
-+	__u32 max_depth;     /* bounded queue size, 1..NTSYNC_CHANNEL_MAX_DEPTH */
-+	__u32 __pad;
-+};
-+
-+struct ntsync_channel_send_args {
-+	__u32 policy;        /* SCHED_FIFO/RR; 0 = no PI */
-+	__u32 prio;          /* sched_priority 1..99; 0 = no PI */
-+	__u64 payload_off;   /* opaque cookie copied to RECV */
-+	__u64 reply_off;     /* opaque cookie copied to RECV */
-+};
-+
-+struct ntsync_channel_recv_args {
-+	__u64 entry_id;      /* OUT: pass to REPLY */
-+	__u64 payload_off;   /* OUT: from sender */
-+	__u64 reply_off;     /* OUT: from sender */
-+	__u32 sender_tid;    /* OUT: linux TID for diagnostics */
-+	__u32 prio;          /* OUT: priority of popped entry */
-+};
-+
-+/*
-+ * NSPA: thread-token pass-through.  Wineserver registers per-thread
-+ * tokens via REGISTER_THREAD; the kernel stamps the token onto each
-+ * channel entry at SEND_PI and returns it via RECV2.  Eliminates the
-+ * userspace get_thread_from_id() lookup from the dispatcher hot loop.
-+ */
-+struct ntsync_channel_register_thread_args {
-+	__u32 tid;           /* IN: linux task PID (tgid-namespaced) */
-+	__u32 __pad;
-+	__u64 token;         /* IN: opaque cookie returned at RECV2 */
-+};
-+
-+struct ntsync_channel_recv2_args {
-+	__u64 entry_id;      /* OUT: pass to REPLY */
-+	__u64 payload_off;   /* OUT: from sender */
-+	__u64 reply_off;     /* OUT: from sender */
-+	__u32 sender_tid;    /* OUT: linux TID for diagnostics */
-+	__u32 prio;          /* OUT: priority of popped entry */
-+	__u64 thread_token;  /* OUT: registered token (0 if unregistered) */
-+};
-+
-+#define NTSYNC_CHANNEL_MAX_DEPTH	1024
-+
-+#define NTSYNC_IOC_CREATE_CHANNEL	_IOWR('N', 0x90, struct ntsync_channel_create_args)
-+#define NTSYNC_IOC_CHANNEL_SEND_PI	_IOWR('N', 0x91, struct ntsync_channel_send_args)
-+#define NTSYNC_IOC_CHANNEL_RECV		_IOWR('N', 0x92, struct ntsync_channel_recv_args)
-+#define NTSYNC_IOC_CHANNEL_REPLY	_IOW ('N', 0x93, __u64)
-+#define NTSYNC_IOC_CHANNEL_REGISTER_THREAD \
-+				_IOW ('N', 0x94, struct ntsync_channel_register_thread_args)
-+#define NTSYNC_IOC_CHANNEL_DEREGISTER_THREAD \
-+				_IOW ('N', 0x95, __u32)
-+#define NTSYNC_IOC_CHANNEL_RECV2	_IOWR('N', 0x96, struct ntsync_channel_recv2_args)
-+
- #endif
+ 0 files changed
+
+diff --git a/drivers/misc/ntsync.c b/drivers/misc/ntsync.c
+index 9e6e149..9448ff4 100644
 --- a/drivers/misc/ntsync.c
 +++ b/drivers/misc/ntsync.c
 @@ -14,7 +14,11 @@
@@ -160,7 +46,7 @@ Functionally identical; verified byte-identical post-1006 sources
  #include <linux/sched.h>
  #include <linux/sched/signal.h>
  #include <uapi/linux/sched/types.h>
-@@ -28,6 +32,7 @@
+@@ -29,6 +33,7 @@ enum ntsync_type {
  	NTSYNC_TYPE_SEM,
  	NTSYNC_TYPE_MUTEX,
  	NTSYNC_TYPE_EVENT,
@@ -168,7 +54,7 @@ Functionally identical; verified byte-identical post-1006 sources
  };
  
  /*
-@@ -70,6 +75,20 @@
+@@ -71,6 +76,20 @@ struct ntsync_obj {
  			bool manual;
  			bool signaled;
  		} event;
@@ -189,7 +75,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	} u;
  
  	/*
-@@ -138,6 +157,112 @@
+@@ -139,6 +158,112 @@ struct ntsync_pi_owner {
  	int boost_count;	/* number of mutex objects boosting this task */
  };
  
@@ -302,7 +188,7 @@ Functionally identical; verified byte-identical post-1006 sources
  struct ntsync_device {
  	/*
  	 * Wait-all operations must atomically grab all objects, and be totally
-@@ -156,6 +281,9 @@
+@@ -157,6 +282,9 @@ struct ntsync_device {
  	/* NSPA: PI boost owner tracking — protected by boost_lock */
  	raw_spinlock_t boost_lock;
  	struct list_head boosted_owners;
@@ -312,7 +198,7 @@ Functionally identical; verified byte-identical post-1006 sources
  };
  
  /*
-@@ -279,7 +407,7 @@
+@@ -280,7 +408,7 @@ static struct ntsync_pi_owner *find_pi_owner(struct ntsync_device *dev,
   * and last boost, the task is conservatively over-boosted (safe — it runs
   * at too-high priority, never too-low).
   */
@@ -321,7 +207,7 @@ Functionally identical; verified byte-identical post-1006 sources
  {
  	struct task_struct *owner = obj->u.mutex.owner_task;
  	struct ntsync_device *dev = obj->dev;
-@@ -294,7 +422,8 @@
+@@ -295,7 +423,8 @@ static void ntsync_pi_recalc(struct ntsync_obj *obj)
  
  	ntsync_assert_held(obj);
  
@@ -331,7 +217,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	list_for_each_entry(entry, &obj->any_waiters, node) {
  		if (entry->obj == obj && entry->q->task->prio < highest_prio)
  			highest_prio = entry->q->task->prio;
-@@ -317,7 +446,10 @@
+@@ -318,7 +447,10 @@ static void ntsync_pi_recalc(struct ntsync_obj *obj)
  	if (needs_boost && !was_boosted) {
  		/* This object is newly contributing a boost */
  		if (!po) {
@@ -343,7 +229,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			if (unlikely(!po))
  				goto out;
  			po->task = owner;
-@@ -354,8 +486,9 @@
+@@ -355,8 +487,9 @@ static void ntsync_pi_recalc(struct ntsync_obj *obj)
  			if (po->boost_count <= 0) {
  				/* Last boost removed — restore original */
  				sched_setattr_nocheck(owner, &po->orig_attr);
@@ -355,7 +241,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			}
  			/* boost_count > 0: another mutex still boosting,
  			 * leave the conservative over-boost in place. */
-@@ -367,9 +500,11 @@
+@@ -368,9 +501,11 @@ out:
  
  /*
   * NSPA: Drop any PI boost on a mutex and release the owner_task reference.
@@ -369,7 +255,7 @@ Functionally identical; verified byte-identical post-1006 sources
  {
  	struct ntsync_device *dev = obj->dev;
  	struct ntsync_pi_owner *po;
-@@ -385,8 +520,8 @@
+@@ -386,8 +521,8 @@ static void ntsync_pi_drop(struct ntsync_obj *obj)
  			if (po->boost_count <= 0) {
  				sched_setattr_nocheck(obj->u.mutex.owner_task,
  						      &po->orig_attr);
@@ -380,7 +266,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			}
  		}
  		raw_spin_unlock(&dev->boost_lock);
-@@ -400,12 +535,139 @@
+@@ -401,12 +536,139 @@ static void ntsync_pi_drop(struct ntsync_obj *obj)
   * NSPA: Set a new owner_task for a mutex (with PI recalculation).
   */
  static void ntsync_pi_set_owner(struct ntsync_obj *obj,
@@ -522,7 +408,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	}
  }
  
-@@ -447,6 +709,10 @@
+@@ -448,6 +710,10 @@ static bool is_signaled(struct ntsync_obj *obj, __u32 owner)
  		return obj->u.mutex.count < UINT_MAX;
  	case NTSYNC_TYPE_EVENT:
  		return obj->u.event.signaled;
@@ -533,7 +419,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	}
  
  	WARN(1, "bad object type %#x\n", obj->type);
-@@ -457,9 +723,14 @@
+@@ -458,9 +724,14 @@ static bool is_signaled(struct ntsync_obj *obj, __u32 owner)
   * "locked_obj" is an optional pointer to an object which is already locked and
   * should not be locked again. This is necessary so that changing an object's
   * state and waking it can be a single atomic operation.
@@ -549,7 +435,7 @@ Functionally identical; verified byte-identical post-1006 sources
  {
  	__u32 count = q->count;
  	bool can_wake = true;
-@@ -497,13 +768,17 @@
+@@ -498,13 +769,17 @@ static void try_wake_all(struct ntsync_device *dev, struct ntsync_q *q,
  				obj->u.mutex.count++;
  				obj->u.mutex.owner = q->owner;
  				/* NSPA: transfer PI ownership in wait-all path */
@@ -569,7 +455,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			}
  		}
  		wake_up_process(q->task);
-@@ -515,7 +790,8 @@
+@@ -516,7 +791,8 @@ static void try_wake_all(struct ntsync_device *dev, struct ntsync_q *q,
  	}
  }
  
@@ -579,7 +465,7 @@ Functionally identical; verified byte-identical post-1006 sources
  {
  	struct ntsync_q_entry *entry;
  
-@@ -523,7 +799,7 @@
+@@ -524,7 +800,7 @@ static void try_wake_all_obj(struct ntsync_device *dev, struct ntsync_obj *obj)
  	lockdep_assert(obj->dev_locked);
  
  	list_for_each_entry(entry, &obj->all_waiters, node)
@@ -588,7 +474,7 @@ Functionally identical; verified byte-identical post-1006 sources
  }
  
  static void try_wake_any_sem(struct ntsync_obj *sem)
-@@ -547,7 +823,8 @@
+@@ -548,7 +824,8 @@ static void try_wake_any_sem(struct ntsync_obj *sem)
  	}
  }
  
@@ -598,7 +484,7 @@ Functionally identical; verified byte-identical post-1006 sources
  {
  	struct ntsync_q_entry *entry;
  
-@@ -570,8 +847,8 @@
+@@ -571,8 +848,8 @@ static void try_wake_any_mutex(struct ntsync_obj *mutex)
  			mutex->u.mutex.count++;
  			mutex->u.mutex.owner = q->owner;
  			/* NSPA: transfer PI ownership to acquiring task */
@@ -609,7 +495,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			wake_up_process(q->task);
  		}
  	}
-@@ -620,6 +897,7 @@
+@@ -621,6 +898,7 @@ static int release_sem_state(struct ntsync_obj *sem, __u32 count)
  static int ntsync_sem_release(struct ntsync_obj *sem, void __user *argp)
  {
  	struct ntsync_device *dev = sem->dev;
@@ -617,7 +503,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	__u32 __user *user_args = argp;
  	__u32 prev_count;
  	__u32 args;
-@@ -632,18 +910,24 @@
+@@ -633,18 +911,24 @@ static int ntsync_sem_release(struct ntsync_obj *sem, void __user *argp)
  	if (sem->type != NTSYNC_TYPE_SEM)
  		return -EINVAL;
  
@@ -643,7 +529,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	if (!ret && put_user(prev_count, user_args))
  		ret = -EFAULT;
  
-@@ -670,6 +954,7 @@
+@@ -671,6 +955,7 @@ static int ntsync_mutex_unlock(struct ntsync_obj *mutex, void __user *argp)
  {
  	struct ntsync_mutex_args __user *user_args = argp;
  	struct ntsync_device *dev = mutex->dev;
@@ -651,7 +537,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	struct ntsync_mutex_args args;
  	__u32 prev_count;
  	bool all;
-@@ -683,6 +968,11 @@
+@@ -684,6 +969,11 @@ static int ntsync_mutex_unlock(struct ntsync_obj *mutex, void __user *argp)
  	if (mutex->type != NTSYNC_TYPE_MUTEX)
  		return -EINVAL;
  
@@ -663,7 +549,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	all = ntsync_lock_obj(dev, mutex);
  
  	/*
-@@ -704,15 +994,17 @@
+@@ -705,15 +995,17 @@ static int ntsync_mutex_unlock(struct ntsync_obj *mutex, void __user *argp)
  		 * set the new owner_task via ntsync_pi_set_owner.
  		 */
  		if (!mutex->u.mutex.owner)
@@ -684,7 +570,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	if (!ret && put_user(prev_count, &user_args->count))
  		ret = -EFAULT;
  
-@@ -739,6 +1031,7 @@
+@@ -740,6 +1032,7 @@ static int kill_mutex_state(struct ntsync_obj *mutex, __u32 owner)
  static int ntsync_mutex_kill(struct ntsync_obj *mutex, void __user *argp)
  {
  	struct ntsync_device *dev = mutex->dev;
@@ -692,7 +578,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	__u32 owner;
  	bool all;
  	int ret;
-@@ -751,50 +1044,151 @@
+@@ -752,50 +1045,151 @@ static int ntsync_mutex_kill(struct ntsync_obj *mutex, void __user *argp)
  	if (mutex->type != NTSYNC_TYPE_MUTEX)
  		return -EINVAL;
  
@@ -848,7 +734,7 @@ Functionally identical; verified byte-identical post-1006 sources
  static int ntsync_event_reset(struct ntsync_obj *event, void __user *argp)
  {
  	struct ntsync_device *dev = event->dev;
-@@ -885,11 +1279,556 @@
+@@ -886,11 +1280,556 @@ static int ntsync_event_read(struct ntsync_obj *event, void __user *argp)
  	return 0;
  }
  
@@ -1407,7 +1293,7 @@ Functionally identical; verified byte-identical post-1006 sources
  
  	fput(obj->dev->file);
  	kfree(obj);
-@@ -926,6 +1865,20 @@
+@@ -927,6 +1866,20 @@ static long ntsync_obj_ioctl(struct file *file, unsigned int cmd,
  		return ntsync_event_set(obj, argp, true);
  	case NTSYNC_IOC_EVENT_READ:
  		return ntsync_event_read(obj, argp);
@@ -1428,7 +1314,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	default:
  		return -ENOIOCTLCMD;
  	}
-@@ -1063,10 +2016,12 @@
+@@ -1064,10 +2017,12 @@ static void put_obj(struct ntsync_obj *obj)
  	fput(obj->file);
  }
  
@@ -1442,9 +1328,9 @@ Functionally identical; verified byte-identical post-1006 sources
  	ktime_t *timeout_ptr;
  	int ret = 0;
  
-@@ -1075,6 +2030,15 @@
- 	if (args->flags & NTSYNC_WAIT_REALTIME)
- 		clock = CLOCK_REALTIME;
+@@ -1078,6 +2033,15 @@ static int ntsync_schedule(const struct ntsync_q *q, const struct ntsync_wait_ar
+ 	else
+ 		timeout = timens_ktime_to_host(clock, timeout);
  
 +	/* If the caller provided an io_uring eventfd, register on its wait
 +	 * queue via poll_table so we wake when CQEs are posted.  The file's
@@ -1458,7 +1344,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	do {
  		if (signal_pending(current)) {
  			ret = -ERESTARTSYS;
-@@ -1086,10 +2050,28 @@
+@@ -1089,10 +2053,28 @@ static int ntsync_schedule(const struct ntsync_q *q, const struct ntsync_wait_ar
  			ret = 0;
  			break;
  		}
@@ -1487,7 +1373,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	return ret;
  }
  
-@@ -1107,7 +2089,7 @@
+@@ -1110,7 +2092,7 @@ static int setup_wait(struct ntsync_device *dev,
  	__u32 total_count;
  	__u32 i, j;
  
@@ -1495,8 +1381,8 @@ Functionally identical; verified byte-identical post-1006 sources
 +	if (args->flags & ~NTSYNC_WAIT_REALTIME)
  		return -EINVAL;
  
- 	if (size >= sizeof(fds))
-@@ -1164,24 +2146,29 @@
+ 	if (!args->owner)
+@@ -1170,24 +2152,29 @@ err:
  	return -EINVAL;
  }
  
@@ -1528,7 +1414,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	__u32 i, total_count;
  	struct ntsync_q *q;
  	int signaled;
-@@ -1191,6 +2178,11 @@
+@@ -1197,6 +2184,11 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
  	if (copy_from_user(&args, argp, sizeof(args)))
  		return -EFAULT;
  
@@ -1540,7 +1426,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	ret = setup_wait(dev, &args, false, &q);
  	if (ret < 0)
  		return ret;
-@@ -1199,17 +2191,24 @@
+@@ -1205,17 +2197,24 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
  	if (args.alert)
  		total_count++;
  
@@ -1566,7 +1452,7 @@ Functionally identical; verified byte-identical post-1006 sources
  		ntsync_unlock_obj(dev, obj, all);
  	}
  
-@@ -1227,26 +2226,47 @@
+@@ -1233,26 +2232,47 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
  		if (atomic_read(&q->signaled) != -1)
  			break;
  
@@ -1618,7 +1504,7 @@ Functionally identical; verified byte-identical post-1006 sources
  		ntsync_unlock_obj(dev, obj, all);
  
  		put_obj(obj);
-@@ -1265,14 +2285,18 @@
+@@ -1271,14 +2291,18 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
  		ret = -ETIMEDOUT;
  	}
  
@@ -1637,7 +1523,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	int signaled;
  	__u32 i;
  	int ret;
-@@ -1280,10 +2304,26 @@
+@@ -1286,10 +2310,26 @@ static int ntsync_wait_all(struct ntsync_device *dev, void __user *argp)
  	if (copy_from_user(&args, argp, sizeof(args)))
  		return -EFAULT;
  
@@ -1664,7 +1550,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	/* queue ourselves */
  
  	rt_mutex_lock(&dev->wait_all_lock);
-@@ -1305,7 +2345,7 @@
+@@ -1311,7 +2351,7 @@ static int ntsync_wait_all(struct ntsync_device *dev, void __user *argp)
  		 * dev_lock_obj is needed so ntsync_assert_held passes. */
  		if (obj->type == NTSYNC_TYPE_MUTEX) {
  			dev_lock_obj(dev, obj);
@@ -1673,7 +1559,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			dev_unlock_obj(dev, obj);
  		}
  	}
-@@ -1320,7 +2360,7 @@
+@@ -1326,7 +2366,7 @@ static int ntsync_wait_all(struct ntsync_device *dev, void __user *argp)
  
  	/* check if we are already signaled */
  
@@ -1682,7 +1568,7 @@ Functionally identical; verified byte-identical post-1006 sources
  
  	rt_mutex_unlock(&dev->wait_all_lock);
  
-@@ -1334,17 +2374,30 @@
+@@ -1340,17 +2380,30 @@ static int ntsync_wait_all(struct ntsync_device *dev, void __user *argp)
  
  		if (atomic_read(&q->signaled) == -1) {
  			bool all = ntsync_lock_obj(dev, obj);
@@ -1716,7 +1602,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	rt_mutex_lock(&dev->wait_all_lock);
  
  	for (i = 0; i < args.count; i++) {
-@@ -1359,8 +2412,10 @@
+@@ -1365,8 +2418,10 @@ static int ntsync_wait_all(struct ntsync_device *dev, void __user *argp)
  
  		/* NSPA: recalc PI — this waiter is leaving the wait-all queue */
  		if (obj->type == NTSYNC_TYPE_MUTEX) {
@@ -1728,7 +1614,7 @@ Functionally identical; verified byte-identical post-1006 sources
  			dev_unlock_obj(dev, obj);
  		}
  
-@@ -1396,6 +2451,7 @@
+@@ -1402,6 +2457,7 @@ static int ntsync_wait_all(struct ntsync_device *dev, void __user *argp)
  		ret = -ETIMEDOUT;
  	}
  
@@ -1736,7 +1622,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	kfree(q);
  	return ret;
  }
-@@ -1411,6 +2467,7 @@
+@@ -1417,6 +2473,7 @@ static int ntsync_char_open(struct inode *inode, struct file *file)
  	rt_mutex_init(&dev->wait_all_lock);
  	raw_spin_lock_init(&dev->boost_lock);
  	INIT_LIST_HEAD(&dev->boosted_owners);
@@ -1744,7 +1630,7 @@ Functionally identical; verified byte-identical post-1006 sources
  
  	file->private_data = dev;
  	dev->file = file;
-@@ -1420,15 +2477,24 @@
+@@ -1426,15 +2483,24 @@ static int ntsync_char_open(struct inode *inode, struct file *file)
  static int ntsync_char_release(struct inode *inode, struct file *file)
  {
  	struct ntsync_device *dev = file->private_data;
@@ -1771,7 +1657,7 @@ Functionally identical; verified byte-identical post-1006 sources
  	kfree(dev);
  
  	return 0;
-@@ -1451,6 +2517,8 @@
+@@ -1457,6 +2523,8 @@ static long ntsync_char_ioctl(struct file *file, unsigned int cmd,
  		return ntsync_wait_all(dev, argp);
  	case NTSYNC_IOC_WAIT_ANY:
  		return ntsync_wait_any(dev, argp);
@@ -1780,3 +1666,123 @@ Functionally identical; verified byte-identical post-1006 sources
  	default:
  		return -ENOIOCTLCMD;
  	}
+diff --git a/include/uapi/linux/ntsync.h b/include/uapi/linux/ntsync.h
+index 6d06793..9568f82 100644
+--- a/include/uapi/linux/ntsync.h
++++ b/include/uapi/linux/ntsync.h
+@@ -35,9 +35,12 @@ struct ntsync_wait_args {
+ 	__u32 flags;
+ 	__u32 owner;
+ 	__u32 alert;
+-	__u32 pad;
++	__u32 uring_fd;
+ };
+ 
++/* Sentinel value written to args.index when uring_fd fires. */
++#define NTSYNC_INDEX_URING_READY	0xFFFFFFFEu
++
+ #define NTSYNC_MAX_WAIT_COUNT 64
+ 
+ #define NTSYNC_IOC_CREATE_SEM		_IOW ('N', 0x80, struct ntsync_sem_args)
+@@ -56,4 +59,101 @@ struct ntsync_wait_args {
+ #define NTSYNC_IOC_MUTEX_READ		_IOR ('N', 0x8c, struct ntsync_mutex_args)
+ #define NTSYNC_IOC_EVENT_READ		_IOR ('N', 0x8d, struct ntsync_event_args)
+ 
++/*
++ * NSPA: PI-aware event signal.
++ *
++ * Like NTSYNC_IOC_EVENT_SET but atomically applies a priority boost
++ * (via sched_setattr_nocheck, PREEMPT_RT-safe) to the first waiter
++ * currently blocked on this event.  Used by cross-thread SendMessage
++ * bypass to propagate sender RT priority to the message handler.
++ *
++ * Boost is auto-released at the target's next ntsync_wait_* entry.
++ * Multiple EVENT_SET_PI calls against the same target stack the
++ * boost-count; a single drain on wait re-entry clears them.
++ */
++struct ntsync_event_set_pi_args {
++	__u32 flags;    /* reserved, must be 0 */
++	__u32 policy;   /* SCHED_FIFO or SCHED_RR */
++	__u32 prio;     /* sched_priority 1..99 */
++	__u32 __pad;
++};
++
++#define NTSYNC_IOC_EVENT_SET_PI		_IOW ('N', 0x8e, struct ntsync_event_set_pi_args)
++
++/*
++ * NSPA: Kernel-mediated request/reply channel.
++ *
++ * A channel is a bounded mailbox with a kernel-side priority queue.
++ * Senders post requests with a priority and block until a reply arrives.
++ * A receiver pops the highest-priority pending request, dispatches it
++ * in user space, and signals completion via REPLY.  Priority inheritance
++ * is atomic: SEND boosts the blocked receiver to the sender's priority,
++ * and RECV further auto-boosts the receiver to the popped request's
++ * priority for the duration of the handler.  Drain happens at REPLY and
++ * at the next RECV (mirroring EVENT_SET_PI's drain-on-wait pattern).
++ *
++ * Replaces the user-space futex + manual sched_setscheduler request_shm
++ * IPC used by Wine-NSPA's wineserver fast path.  One channel per
++ * wineserver-client process.  Payload offsets are opaque to the kernel —
++ * conventionally indices into a per-process shared-memory region the
++ * client and server both map.
++ *
++ * State machine per entry:
++ *   PENDING   — in the priority tree, sender blocked on entry->wq
++ *   DISPATCHED — popped by RECV, sender still blocked
++ *   REPLIED   — REPLY signalled; sender woken; entry freed by sender
++ */
++struct ntsync_channel_create_args {
++	__u32 max_depth;     /* bounded queue size, 1..NTSYNC_CHANNEL_MAX_DEPTH */
++	__u32 __pad;
++};
++
++struct ntsync_channel_send_args {
++	__u32 policy;        /* SCHED_FIFO/RR; 0 = no PI */
++	__u32 prio;          /* sched_priority 1..99; 0 = no PI */
++	__u64 payload_off;   /* opaque cookie copied to RECV */
++	__u64 reply_off;     /* opaque cookie copied to RECV */
++};
++
++struct ntsync_channel_recv_args {
++	__u64 entry_id;      /* OUT: pass to REPLY */
++	__u64 payload_off;   /* OUT: from sender */
++	__u64 reply_off;     /* OUT: from sender */
++	__u32 sender_tid;    /* OUT: linux TID for diagnostics */
++	__u32 prio;          /* OUT: priority of popped entry */
++};
++
++/*
++ * NSPA: thread-token pass-through.  Wineserver registers per-thread
++ * tokens via REGISTER_THREAD; the kernel stamps the token onto each
++ * channel entry at SEND_PI and returns it via RECV2.  Eliminates the
++ * userspace get_thread_from_id() lookup from the dispatcher hot loop.
++ */
++struct ntsync_channel_register_thread_args {
++	__u32 tid;           /* IN: linux task PID (tgid-namespaced) */
++	__u32 __pad;
++	__u64 token;         /* IN: opaque cookie returned at RECV2 */
++};
++
++struct ntsync_channel_recv2_args {
++	__u64 entry_id;      /* OUT: pass to REPLY */
++	__u64 payload_off;   /* OUT: from sender */
++	__u64 reply_off;     /* OUT: from sender */
++	__u32 sender_tid;    /* OUT: linux TID for diagnostics */
++	__u32 prio;          /* OUT: priority of popped entry */
++	__u64 thread_token;  /* OUT: registered token (0 if unregistered) */
++};
++
++#define NTSYNC_CHANNEL_MAX_DEPTH	1024
++
++#define NTSYNC_IOC_CREATE_CHANNEL	_IOWR('N', 0x90, struct ntsync_channel_create_args)
++#define NTSYNC_IOC_CHANNEL_SEND_PI	_IOWR('N', 0x91, struct ntsync_channel_send_args)
++#define NTSYNC_IOC_CHANNEL_RECV		_IOWR('N', 0x92, struct ntsync_channel_recv_args)
++#define NTSYNC_IOC_CHANNEL_REPLY	_IOW ('N', 0x93, __u64)
++#define NTSYNC_IOC_CHANNEL_REGISTER_THREAD \
++				_IOW ('N', 0x94, struct ntsync_channel_register_thread_args)
++#define NTSYNC_IOC_CHANNEL_DEREGISTER_THREAD \
++				_IOW ('N', 0x95, __u32)
++#define NTSYNC_IOC_CHANNEL_RECV2	_IOWR('N', 0x96, struct ntsync_channel_recv2_args)
++
+ #endif

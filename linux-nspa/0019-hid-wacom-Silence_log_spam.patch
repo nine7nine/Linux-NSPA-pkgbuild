@@ -1,6 +1,29 @@
---- a/drivers/hid/wacom_wac.c		2022-10-07 17:15:39.431490117 -0500
-+++ b/drivers/hid/wacom_wac.c	2022-10-07 17:15:00.746154259 -0500
-@@ -74,8 +74,8 @@ void wacom_idleprox_timeout(struct timer
+diff --git a/drivers/hid/wacom_sys.c b/drivers/hid/wacom_sys.c
+index 40770af..c2dab1e 100644
+--- a/drivers/hid/wacom_sys.c
++++ b/drivers/hid/wacom_sys.c
+@@ -52,15 +52,8 @@ static void wacom_wac_queue_insert(struct hid_device *hdev,
+ 				   struct kfifo_rec_ptr_2 *fifo,
+ 				   u8 *raw_data, int size)
+ {
+-	bool warned = false;
+-
+-	while (kfifo_avail(fifo) < size && !kfifo_is_empty(fifo)) {
+-		if (!warned)
+-			hid_warn(hdev, "%s: kfifo has filled, starting to drop events\n", __func__);
+-		warned = true;
+-
++	while (kfifo_avail(fifo) < size && !kfifo_is_empty(fifo))
+ 		kfifo_skip(fifo);
+-	}
+ 
+ 	if (!kfifo_in(fifo, raw_data, size))
+ 		hid_warn_ratelimited(hdev, "%s: report is too large (%d)\n",
+diff --git a/drivers/hid/wacom_wac.c b/drivers/hid/wacom_wac.c
+index 8feb802..8a8dba4 100644
+--- a/drivers/hid/wacom_wac.c
++++ b/drivers/hid/wacom_wac.c
+@@ -69,8 +69,8 @@ void wacom_idleprox_timeout(struct timer_list *list)
  	if (!wacom_wac->hid_data.sense_state) {
  		return;
  	}
@@ -11,15 +34,3 @@
  	wacom_force_proxout(wacom_wac);
  }
  
---- a/drivers/hid/wacom_sys.c		2022-10-08 09:39:22.601080278 -0500
-+++ b/drivers/hid/wacom_sys.c	2022-10-08 09:38:55.766924209 -0500
-@@ -61,7 +61,7 @@ static void wacom_wac_queue_insert(struc
- 
- 	while (kfifo_avail(fifo) < size) {
- 		if (!warned)
--			hid_warn(hdev, "%s: kfifo has filled, starting to drop events\n", __func__);
-+			// hid_warn(hdev, "%s: kfifo has filled, starting to drop events\n", __func__);
- 		warned = true;
- 
- 		kfifo_skip(fifo);
-

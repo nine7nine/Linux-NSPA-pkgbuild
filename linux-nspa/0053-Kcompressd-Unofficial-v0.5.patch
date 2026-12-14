@@ -1,14 +1,16 @@
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 94f9c3f..99638c2 100644
 --- a/include/linux/mmzone.h
 +++ b/include/linux/mmzone.h
-@@ -23,6 +23,7 @@
- #include <linux/page-flags.h>
+@@ -24,6 +24,7 @@
  #include <linux/local_lock.h>
  #include <linux/zswap.h>
+ #include <linux/sizes.h>
 +#include <linux/kfifo.h>
  #include <asm/page.h>
  
  /* Free memory management - zoned buddy allocator.  */
-@@ -1438,6 +1439,12 @@ typedef struct pglist_data {
+@@ -1535,6 +1536,12 @@ typedef struct pglist_data {
  
  	atomic_t kswapd_failures;	/* Number of 'reclaimed == 0' runs */
  
@@ -21,21 +23,23 @@
  #ifdef CONFIG_COMPACTION
  	int kcompactd_max_order;
  	enum zone_type kcompactd_highest_zoneidx;
-
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index 5658a16..8954529 100644
 --- a/include/linux/swap.h
 +++ b/include/linux/swap.h
-@@ -656,5 +656,7 @@ static inline bool mem_cgroup_swap_full(
- }
- #endif
+@@ -551,5 +551,7 @@ static inline bool mem_cgroup_swap_full(struct folio *folio)
+ 			continue;				\
+ 		else
  
 +extern int vm_kcompressd;
 +
  #endif /* __KERNEL__*/
  #endif /* _LINUX_SWAP_H */
-
+diff --git a/mm/mm_init.c b/mm/mm_init.c
+index 8a3e22f..c5f21f8 100644
 --- a/mm/mm_init.c
 +++ b/mm/mm_init.c
-@@ -1412,6 +1412,7 @@ static void __meminit pgdat_init_interna
+@@ -1334,6 +1334,7 @@ static void __meminit pgdat_init_internals(struct pglist_data *pgdat)
  	pgdat_init_kcompactd(pgdat);
  
  	init_waitqueue_head(&pgdat->kswapd_wait);
@@ -43,22 +47,24 @@
  	init_waitqueue_head(&pgdat->pfmemalloc_wait);
  
  	for (i = 0; i < NR_VMSCAN_THROTTLE; i++)
-
+diff --git a/mm/page_io.c b/mm/page_io.c
+index 8896257..7c9346e 100644
 --- a/mm/page_io.c
 +++ b/mm/page_io.c
-@@ -25,6 +25,8 @@
- #include <linux/sched/task.h>
+@@ -26,6 +26,8 @@
  #include <linux/delayacct.h>
  #include <linux/zswap.h>
+ #include <linux/swap_ops.h>
 +#include <linux/cpumask.h>
 +#include <linux/kfifo.h>
  #include "swap.h"
+ #include "swap_table.h"
  
- static void __end_swap_bio_write(struct bio *bio)
-@@ -234,6 +236,99 @@ static void swap_zeromap_folio_clear(str
+@@ -197,6 +199,101 @@ static void swap_zeromap_folio_clear(struct folio *folio)
+ 	swap_cluster_unlock(ci);
  }
  
- /*
++/*
 + * do_swapout() - Write a folio to swap space
 + * @folio: The folio to write out
 + *
@@ -68,15 +74,14 @@
 + */
 +static inline void do_swapout(struct folio *folio)
 +{
-+	struct swap_iocb *swap_plug = NULL;
++	struct swap_io_ctx ctx = {};
 +
 +	if (zswap_store(folio)) {
 +		count_mthp_stat(folio_order(folio), MTHP_STAT_ZSWPOUT);
 +		folio_unlock(folio);
 +	} else {
-+		__swap_writepage(folio, &swap_plug); /* Implies folio_unlock(folio) */
-+		if (swap_plug)
-+			swap_write_unplug(swap_plug);
++		__swap_writepage(&ctx, folio); /* Implies folio_unlock(folio) */
++		swap_write_submit(&ctx);
 +	}
 +
 +	/* Decrement the folio reference count */
@@ -112,13 +117,16 @@
 +	if (!folio_test_anon(folio))
 +		return false;
 +
-+	/* Fall back to synchronously return AOP_WRITEPAGE_ACTIVATE */
-+	if (!mem_cgroup_zswap_writeback_enabled(folio_memcg(folio)))
-+		return false;
++	/* folio_memcg() requires RCU to keep the memcg alive during reparenting. */
++	scoped_guard(rcu) {
++		/* Fall back to synchronously return AOP_WRITEPAGE_ACTIVATE */
++		if (!mem_cgroup_zswap_writeback_enabled(folio_memcg(folio)))
++			return false;
++	}
 +
 +	/* Swap device must be sync-efficient */
 +	if (!zswap_is_enabled() &&
-+		!data_race(folio_swap_flags(folio) & SWP_SYNCHRONOUS_IO))
++		!data_race(__swap_entry_to_info(folio->swap)->flags & SWP_SYNCHRONOUS_IO))
 +		return false;
 +
 +	/* If the kcompress_fifo is full, we must swap out the head
@@ -151,11 +159,10 @@
 +	return ret;
 +}
 +
-+/*
+ /*
   * We may have stale swap cache pages in memory: notice
   * them here and get rid of the unnecessary final write.
-  */
-@@ -272,6 +367,14 @@ int swap_writeout(struct folio *folio, s
+@@ -235,6 +332,14 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
  	 */
  	swap_zeromap_folio_clear(folio);
  
@@ -170,7 +177,7 @@
  	if (zswap_store(folio)) {
  		count_mthp_stat(folio_order(folio), MTHP_STAT_ZSWPOUT);
  		goto out_unlock;
-@@ -288,6 +391,37 @@ out_unlock:
+@@ -255,6 +360,37 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
  	return ret;
  }
  
@@ -205,36 +212,38 @@
 +	return 0;
 +}
 +
- static inline void count_swpout_vm_event(struct folio *folio)
+ #if defined(CONFIG_MEMCG) && defined(CONFIG_BLK_CGROUP)
+ static struct cgroup_subsys_state *folio_memcg_blkg_css(struct folio *folio)
  {
- #ifdef CONFIG_TRANSPARENT_HUGEPAGE
-
+diff --git a/mm/swap.h b/mm/swap.h
+index 90a551a..ff87d2f 100644
 --- a/mm/swap.h
 +++ b/mm/swap.h
-@@ -196,6 +196,7 @@ static inline void swap_read_unplug(stru
- void swap_write_unplug(struct swap_iocb *sio);
- int swap_writeout(struct folio *folio, struct swap_iocb **swap_plug);
- void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug);
+@@ -259,6 +259,7 @@ void swap_read_submit(struct swap_io_ctx *ctx);
+ void swap_write_submit(struct swap_io_ctx *ctx);
+ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio);
+ void __swap_writepage(struct swap_io_ctx *ctx, struct folio *folio);
 +int kcompressd(void *p);
  
  /* linux/mm/swap_state.c */
  extern struct address_space swap_space __read_mostly;
-@@ -444,5 +445,11 @@ static inline int non_swapcache_batch(sw
+@@ -461,6 +462,11 @@ static inline void __swap_cache_replace_folio(struct swap_cluster_info *ci,
+ 		struct folio *old, struct folio *new)
  {
- 	return 0;
  }
-+
 +static inline int kcompressd(void *p)
 +{
 +	return 0;
 +}
 +
  #endif /* CONFIG_SWAP */
- #endif /* _MM_SWAP_H */
-
+ 
+ extern const struct swap_ops swap_bdev_ops;
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 4ac7811..a0d8b0d 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -7623,6 +7623,7 @@ unsigned long shrink_all_memory(unsigned
+@@ -7833,6 +7833,7 @@ unsigned long shrink_all_memory(unsigned long nr_to_reclaim)
  void __meminit kswapd_run(int nid)
  {
  	pg_data_t *pgdat = NODE_DATA(nid);
@@ -242,7 +251,7 @@
  
  	pgdat_kswapd_lock(pgdat);
  	if (!pgdat->kswapd) {
-@@ -7636,7 +7637,28 @@ void __meminit kswapd_run(int nid)
+@@ -7846,7 +7847,28 @@ void __meminit kswapd_run(int nid)
  		} else {
  			wake_up_process(pgdat->kswapd);
  		}
@@ -271,7 +280,7 @@
  	pgdat_kswapd_unlock(pgdat);
  }
  
-@@ -7655,9 +7677,17 @@ void __meminit kswapd_stop(int nid)
+@@ -7865,9 +7887,17 @@ void __meminit kswapd_stop(int nid)
  		kthread_stop(kswapd);
  		pgdat->kswapd = NULL;
  	}
@@ -289,7 +298,7 @@
  static const struct ctl_table vmscan_sysctl_table[] = {
  	{
  		.procname	= "swappiness",
-@@ -7668,6 +7698,15 @@ static const struct ctl_table vmscan_sys
+@@ -7878,6 +7908,15 @@ static const struct ctl_table vmscan_sysctl_table[] = {
  		.extra1		= SYSCTL_ZERO,
  		.extra2		= SYSCTL_TWO_HUNDRED,
  	},
@@ -305,4 +314,3 @@
  #ifdef CONFIG_NUMA
  	{
  		.procname	= "zone_reclaim_mode",
-

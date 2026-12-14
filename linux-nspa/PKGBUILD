@@ -19,8 +19,14 @@ _localmodcfg=
 # Use the current kernel's .config file
 _use_current=
 
+# GCC LTO; leave empty to build without link-time optimization.
+_gcc_lto=y
+
+# Use PW locks for memcg stock drains; leave empty for stock drains.
+_memcg_pw=y
+
 # Microsoft Surface 7 specific config
-# unset =y to use generic kernel config (builds everything)
+# Leave empty to use the generic configuration with broad module support.
 _config_Surface7=y
 
 # NUMA is optimized for multi-socket motherboards.
@@ -42,7 +48,8 @@ _spf_enable=y
 # Enable Linux Random Number Generator
 _lrng_enable=
 
-# Apply Kernel automatic Optimization
+# Optimize Surface/current-config builds for the local CPU.
+# Generic-config builds keep portable x86-64 code generation.
 _use_auto_optimization=y
 
 # disable debug to lower the size of the kernel
@@ -63,30 +70,36 @@ _tickrate=full
 # using trusted VMs - I'm not overly worried about this vulnerability.
 #
 # !!! WARNING: Do NOT enable this: may have your system !!!
-_vmx_hack=y
+_vmx_hack=${_config_Surface7:+y}
 
 pkgbase=linux-nspa
-pkgver=7.0.12
+pkgver=7.3.8
 pkgdesc='Linux-NSPA: PREEMPT_RT_FULL kernel with a twist'
-pkgrel=3
+pkgrel=1
 arch=('x86_64' 'x86_64_v3')
 _srcname=linux-${pkgver}
 url="https://github.com/nine7nine/Linux-NSPA"
 license=('GPL-2.0-only')
 options=('!debug' '!strip')
+# Keep archive compression within the laptop's four-thread limit.
+COMPRESSZST=(zstd -c -T4 -)
 makedepends=(
   'bc'
-  'binutils'
+  'binutils>=2.36'
+  'bison'
   'cpio'
-  'gcc'
+  'flex'
+  'gcc>=16'
   'gcc-libs'
   'git'
   'glibc'
   'libelf'
   'make'
+  'openssl'
   'patch'
   'pahole'
   'perl'
+  'python'
   'tar'
   'texlive-latexextra'
   'xmlto'
@@ -95,7 +108,7 @@ makedepends=(
 )
 source=(
   "https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/${_srcname}.tar.xz"
-  "0000-patch-7.0.1-rt2.patch"
+  "0000-patch-7.3-rt2.patch"
   "config"
   "config_surface7"
   "auto-cpu-optimization.sh"
@@ -104,13 +117,12 @@ source=(
   "0006-background_reclaim_of_hugepages.patch"
   "0007-Reduce-SCHED_RR-timeslice-100-ms-10-jiffy.patch"
   "0008-mm-increase_max_map_count.patch"
-  "0009-mm-le9uo-add-sysctl-knobs-for-protecting-the-workin.patch"
   "0011-kt-smp-migrate_disable_in_smp_call_function_single_async.patch"
   "0012-kt-rtmutex-no-rcu-lock-while-spinning.patch"
   "0022-kt-vm-mm_optimizations.patch"
   "0019-hid-wacom-Silence_log_spam.patch"
   "0024-Kernel_tuning-CONFIG_NSPA.patch"
-  "0030-Microsoft_Surface_Support-7.0.patch"
+  "0030-Microsoft_Surface_Support-7.3.patch"
   "0041-sched-fair-Dont_force_smt_balancing_when_CPU_has_spare.patch"
   "0050-async-patches.patch"
   "0053-Kcompressd-Unofficial-v0.5.patch"
@@ -126,26 +138,6 @@ source=(
   "1119-mm-compaction-Skip_all_non-migratable_pages_during_scan.patch"
   "1122-dma-buf-sync_file-Speed_up_ioctl_by_omitting_debug_names.patch"
   "1123-iwlwifi-mvm-allow_DTIM_periods_to_be_skipped.patch"
-  "0001-sched-cache-Introduce-infrastructure-for-cache-aware-load-balancing.patch"
-  "0002-sched-cache-Limit-the-scan-number-of-CPUs-when-calculating-task-occupancy.patch"
-  "0003-sched-cache-Record-per-LLC-utilization-to-guide-cache-aware-scheduling-decisions.patch"
-  "0004-sched-cache-Introduce-helper-functions-to-enforce-LLC-migration-policy.patch"
-  "0005-sched-cache-Make-LLC-id-continuous.patch"
-  "0006-sched-cache-Assign-preferred-LLC-ID-to-processes.patch"
-  "0007-sched-cache-Track-LLC-preferred-tasks-per-runqueue.patch"
-  "0008-sched-cache-Introduce-per-CPU-s-tasks-LLC-preference-counter.patch"
-  "0009-sched-cache-Calculate-the-percpu-sd-task-LLC-preference.patch"
-  "0010-sched-cache-Count-tasks-prefering-destination-LLC-in-a-sched-group.patch"
-  "0011-sched-cache-Check-local-group-only-once-in-update-sg-lb-stats.patch"
-  "0012-sched-cache-Prioritize-tasks-preferring-destination-LLC-during-balancing.patch"
-  "0013-sched-cache-Add-migrate-llc-task-migration-type-for-cache-aware-balancing.patch"
-  "0014-sched-cache-Handle-moving-single-tasks-to-from-their-preferred-LLC.patch"
-  "0015-sched-cache-Respect-LLC-preference-in-task-migration-and-detach.patch"
-  "0016-sched-cache-Disable-cache-aware-scheduling-for-processes-with-high-thread-counts.patch"
-  "0017-sched-cache-Avoid-cache-aware-scheduling-for-memory-heavy-processes.patch"
-  "0018-sched-cache-Enable-cache-aware-scheduling-for-multi-LLCs-NUMA-node.patch"
-  "0019-sched-cache-Allow-the-user-space-to-turn-on-and-off-cache-aware-scheduling.patch"
-  "0020-sched-cache-Add-user-control-to-adjust-the-aggressiveness-of-cache-aware-scheduling.patch"
   "0001-scripts-add-sched_feat-compile-time-header-generator.patch"
   "0002-sched-generate-compile-time-feature-header.patch"
   "0003-sched-add-compile-time-sched_feat-mode.patch"
@@ -162,6 +154,30 @@ source=(
   "1014-ntsync-channel-send-pi-lockless-target-scan.patch"
   "1015-ntsync-wait-q-kmem-cache.patch"
   "1204-drm-i915-gt-breadcrumbs-signaler-PI-lock-on-RT.patch"
+  "1301-Introducing-pw_lock-and-per-cpu-queue-flush-work.patch"
+  "1302-mm-swap-move-bh-draining-into-a-separate-workqueue.patch"
+  "1303-swap-apply-new-pw_queue_on-interface.patch"
+  "1304-slub-apply-new-pw_queue_on-interface.patch"
+  "1305-pwlocks-fix-the-locking-mode-before-the-first-pw_loc.patch"
+  "1306-pwlocks-preserve-context-pinning-and-hotplug-serialization.patch"
+  "1307-mm-memcg-drain-stock-with-pwlocks.patch"
+  "1400-kbuild-gcc16-lto-7.3.3.patch"
+  "1501-mm-sched-correctness-fixes.patch"
+  "1502-sched-fair-avoid-repeat-load-balance-scans.patch"
+  "1503-locking-rtmutex-pi-fixes-and-tests.patch"
+  "1504-sched-rt-reduce-spurious-push-ipis.patch"
+  "1505-x86-mm-preemptible-kernel-tlb-waits.patch"
+  "1507-mm-memcg-fallback-and-oom-fixes.patch"
+  "1508-mm-mglru-reparent-and-lazyfree-fixes.patch"
+  "1510-mm-vmalloc-reject-irq-context.patch"
+  "1511-sched-affinity-hotplug-fix.patch"
+  "1512-workqueue-correctness-fixes.patch"
+  "1513-mm-tlb-data-integrity-fixes.patch"
+  "1514-drm-i915-readonly-userptr-fix.patch"
+  "1515-mm-kvmalloc-irq-context-guard.patch"
+  "1516-mm-kvfree-rcu-refill-deadlock-fix.patch"
+  "1517-sched-pelt-delayed-wakeup-fix.patch"
+  "1518-cpuset-housekeeping-mask-lifetime-fix.patch"
 )
 
 export KBUILD_BUILD_HOST=archlinux
@@ -185,8 +201,12 @@ prepare() {
       continue
     fi
 
+    if [[ $src == "1307-mm-memcg-drain-stock-with-pwlocks.patch" && -z $_memcg_pw ]]; then
+      continue
+    fi
+
     echo "Applying patch $src..."
-    patch -Np1 < "../$src"
+    patch --batch --forward --fuzz=0 -Np1 < "../$src" || return 1
   done
 
   echo "Setting config..."
@@ -208,9 +228,12 @@ prepare() {
   fi
 
     echo "Enabling compile-time scheduler features..."
-    scripts/config --enable SCHED_FEAT_COMPILE_TIME
+    scripts/config --enable PREEMPT_RT \
+                   --enable SCHED_FEAT_COMPILE_TIME \
+                   --enable PWLOCKS \
+                   --enable PWLOCKS_DEFAULT
 
-    if [ -n "$_use_auto_optimization" ]; then
+    if [[ -n $_use_auto_optimization && ( -n $_config_Surface7 || -n $_use_current ) ]]; then
         "${srcdir}"/auto-cpu-optimization.sh
     fi
 
@@ -361,13 +384,42 @@ prepare() {
         fi
     fi
 
+    if [[ -n $_gcc_lto ]]; then
+        scripts/config --disable LTO_NONE \
+                       --disable LTO_CLANG_FULL \
+                       --disable LTO_CLANG_THIN \
+                       --disable LTO_CLANG_THIN_DIST \
+                       --disable LTO_CP_CLONE \
+                       --enable LTO_GCC \
+                       --enable OBJTOOL_WERROR \
+                       --disable SECTION_MISMATCH_WARN_ONLY
+    else
+        scripts/config --disable LTO_GCC \
+                       --disable LTO_CP_CLONE \
+                       --enable LTO_NONE
+    fi
+
     echo "Applying default config..."
-    make olddefconfig
+    make olddefconfig || return 1
+    if [[ $(scripts/config --state PREEMPT_RT) != y ]]; then
+        error "PREEMPT_RT must remain enabled for $pkgbase"
+        return 1
+    fi
+    if [[ $(scripts/config --state PWLOCKS) != y ||
+          $(scripts/config --state PWLOCKS_DEFAULT) != y ]]; then
+        error "PWLOCKS and PWLOCKS_DEFAULT must remain enabled for $pkgbase"
+        return 1
+    fi
     make -s kernelrelease > version
     echo "Prepared $pkgbase version $(<version)"
 
     ### Running make nconfig
     [[ -z "$_makemenuconfig" ]] || make menuconfig
+
+    if [[ -n $_gcc_lto && $(scripts/config --state LTO_GCC) != y ]]; then
+        error "GCC LTO was requested but Kconfig rejected it; check compiler support and Documentation/kbuild/lto-build.rst"
+        return 1
+    fi
 
     ### Save configuration for later reuse
     cp -Tf ./.config "${startdir}/config-${pkgver}-${pkgrel}${pkgbase#linux}"
@@ -376,7 +428,7 @@ prepare() {
 
 build() {
   cd "${srcdir}/${_srcname}"
-  make -j3 all
+  make -j4 all
 }
 
 _package() {
@@ -403,7 +455,7 @@ _package() {
   echo "$pkgbase" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
 
   echo "Installing modules..."
-  ZSTD_CLEVEL=19 make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 \
+  ZSTD_CLEVEL=19 ZSTD_NBTHREADS=1 make -j4 INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 \
     DEPMOD=/doesnt/exist modules_install
 
   # remove build and source links
@@ -412,7 +464,7 @@ _package() {
 
 _package-headers() {
   pkgdesc="Headers and scripts for building modules for the $pkgdesc kernel"
-  depends=('binutils' 'gcc-libs' 'glibc' 'libelf' 'pahole' 'xxhash' 'zlib' 'zstd')
+  depends=('binutils' 'gcc>=16' 'gcc-libs' 'glibc' 'libelf' 'pahole' 'python' 'xxhash' 'zlib' 'zstd')
   provides=('LINUX-HEADERS')
 
   cd "${srcdir}/${_srcname}"
@@ -503,71 +555,76 @@ for _p in "${pkgname[@]}"; do
   }"
 done
 
-sha256sums=('57edc9a41efc1ca6b797afa8f4a587a30da2af6bca7356eb56e1e1a4ada265da'
-            '3314549cbb900e4cb2fd1f375e7318561e3d6d6728c612630fc0dedf0ce840be'
-            '02b96aabba67d82f4d5e3cc36497ca8dfefdc123d3fda19a78d40c50f18aeb4f'
-            'f2d1c138b80735634769b4ad23e7659fd5738898b010aaff12bf4a2901270378'
-            '0980380adc3e2c3931bce72b29becb0e19ba3cbf05f7ab30a87ff27e94478b9e'
-            '5a49d7244410a25c013e30ba0fb8f304c52aa732474407091042a3d29455ec60'
-            '5c2a0c96dfa0909f1def1bf9ef0ad9b7e1b90263ca751a2cbd0956d009f0f7cb'
-            '36928ee323a84d8eb75460619b8e2b6493ea6e03f438c0820f73aa79a58cf9b2'
-            '05616703ad898f967b7055bdc6dc6c5aab33257005c2ef9d87d55af15c12927b'
-            '925b3edafe5aae0e577a5a51f653ef0a93d4299c44e9dcba13882010d4bc58ee'
-            '95c8eda619b44b2ef1085287580255c5431c4cba6f2d75199e84b4435cd6daee'
-            '9c2dee249ba6fd79eb8d8142a4591e6a64d88d44d2bf49d486499f70c31b5bf3'
-            '53bc1fc5f0c44072222c67ce5fa53a729643d5269d391b742bab1834bfe4d313'
-            '4507394cdde5e4944a1ab89579aeecc4c432e0e644f61ad8f0921a9f055c0d46'
-            '59b410a6cbe6a33c91f54139e4a710fbd2dc29e771d60d49b7ec715d3d7e12fe'
-            '2c9b70a53eab0a1e5272120992a34ad313e3616daeefd6049367a63ff8af0369'
-            'f4b5a853f9cc9d215f1777324426f534a514d8f707019301933986497a9f609b'
-            'd670d04c03e41f3dbc0ec9c49e50ba2231f610d8d34cb46e341baef3a8002a27'
-            '243bc2495d8bd67375f63d2c830dfd939a134f442dc7f80d12d566bf4e55db55'
-            'cc0f2e6981cd566e741f039f404f68c38294291d1b232f587c0c7c4c753658ee'
-            '299caa16bc960c3907e9513354e04f1f7683e4cb4972882ec5e92652f42a7070'
-            '82427ed401357b5dbc4d095db2abc12d003501da31d49b2acd0c7899def50b2b'
-            '88620fb4c05734f0da4e2ea7098d40ff8bdafe2485ab449085da769550ae18b6'
-            '3a776118280a9f28d7f779d86b9a0328673ba4efb558ca4b7a47288a19b96546'
-            '4352a282b865b2ee50b70d3d2537661dedc9617463cd3e61ddc52e12bb8b53ac'
-            'd8af462171fb49aa096cfc9216c0c3eaf6bf4d02dc23760c1172623c1d28d39a'
-            'f3e6c8c98ea5172f424971bc20f128c7f1f6416af6944f58dad1048ba4dff168'
-            'e41d8a575ebd2b5daaae4f23bb88484aab78ced7e64bb97db21b5c9985277c4f'
-            '17c5d9adc2e07d4931bb5562933fcde462fbedf56c1be1f2f6b69aa93076e2dc'
-            'e6ff1293531eefbec669a8fa5258545acf3d95cd6d19919f233e369cf8e289e8'
-            'c1f8a7cd2eb63e1dc1a4c1e35618cf8c8e34714e0634d91c293f70a4335b7122'
-            'd02a7971e78702faee8625bdad452468b65db7606bc735c9257ff97d092a6b08'
-            '84d28687c8b45705c0373800fde9a2ad94684c80d6a585471cdace295544b27f'
-            'e65d97f8be05430e6a851992541eaaac80690863a5a74edf2aed50cf3544b042'
-            'dde1dc58b19fa38486da2b99418e8f6de41c05c002460f012749662a7b72c2bb'
-            'a8478189d1c0bd2b5c5ba8a49eb3a6de5fdee49172725c720a6a18a259092076'
-            '746c0619c26c6aa65e4eab5bef8ab5773078c77dbe46f0a35105869ef971d9fc'
-            'a16658aec2285e2318c4c56caccc29827d275237f56bfb22969cc24eeb68e38b'
-            '39e7384bdb707f6d694e8721b6c94644fcbe2490b5cb84956c0bc32ffc08fb25'
-            '07d1a24994a2f085b11404a18ba664c74fb74a6deb589eaa29c692e04a65df91'
-            '421ab1b4efe6945aa8d9aa3566cb826d489eee4177cb04606e281de8f30dcfec'
-            '845bdcce139eea222e11f98a8a50ff5dbbe1f0e7ebaffe73495bd582142ed0b6'
-            '475ccd410d6922dad75f92ac70e960475312cb43618366867b5c852cd1a9b1be'
-            '1264b46a74d0370fc8c3949b2caec10bcc5987b72db7a74be0c076eabfc199a3'
-            '09123a92899dfba3543a3e0806d5c1fe9204d3cf74c5d6953e84c6d9e6d9790f'
-            '678a83ccdbe1c9b427a96cb3a7f7570ed9ad4789186f45e385ff0705e65efeaf'
-            '11c935abe59b7a68f3b3c6042dbf97e2daabd40770739bab6cd561530ffeb882'
-            '625691ecd2eeb2ec89482d0f5895136bae5b803af4da03916998b5828907986c'
-            'b42c160e093f6c199dcbcc485bcbed3c030716ea6c4678fc3738a805f66ae12b'
-            '1a4cf44ef6c89dc99df8cb2da066a47ae60e1123d8a61db49aca24e1da2488ce'
-            '517e17e684356bea6bd2d99947f734166698a6e77bf127e035fc1c3ae23a7a59'
-            'dabb85e99bdcb87189f645c7be8c617de9ed944183435b9c42fe8c6c18f75dfc'
-            '6f175cb93f55d043deaa5257acf2889b3135a4730aa14f24f60e3757101b7fba'
-            'd75fdd487921ac7ceeeaf385d952a9376b872da8829c4f3c07e6833b58c59029'
-            '899f036e85640d3aa07a255bdf256231363cb16461f099540b39e01c8eb689c3'
-            '278c471cab12b68bcd9544803da6aecfd406a550a88c7558219df46561091904'
-            '969fb6e096746b54d14ec2b8c23ba27b3c0597dd06bfefcdb3cffea0b0c689f7'
-            'f61a752e88988f5dcdf7fcc530c6e018d79bfcbf74702f8b445565c0229553dd'
-            '3e33bb61543adb5c074193b12f3b0310ee1ecf6437a04fa1c6d5123931a812fe'
-            '099d811aadba5d96fc445e48b83fc5ab29d9814d4d39d89632e83f55dcf59901'
-            'c877faccb100af4d06c0e0814282166a35da885b0e15d98a1e550165688e68b9'
-            'adec9b792c956b585eec8140f988312ddcb5775f7b52c617c9cdf9d98067101e'
-            '5f196128aef24d9cd656b49b0db4d6810bc5b14956cad32ae4b8d45717cf1b5e'
-            '047a20035a7414299d572c64fb2f9371de3e3622151fadae10475572829f15dd'
-            '5d725ba0f818b3c006b2053ac51b9405a35266a226d953e37684528390a20bfb'
-            'a68e24641848ef3c06c2486016ef70e4a8bfe45104249e5dd5f1164a877c7c63'
-            '072a6aac3f4a9b320fb6930845ce947cd9a9ae663879b3b0a472180173b26ca4'
-            '457c40b341080b268081e0aaab7ca858c5513bc152723473406783df76e4b786')
+sha256sums=(
+  '92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec'
+  'da30567f7f49a4eefad56f3be17c905ddb7edb124b1e8f46464c94be21ad4b8f'
+  'abd9552aac5a84025b751917689c01d28c9208764f71d277576327602be13603'
+  '47390b2552e5cef8bf5a41344b4334fd63061825121f48d36569f5bd2f117ab9'
+  '5767507043e03fec956de5e3e502d9ac2f5720b79b7f43424d9a549e73ad95e6'
+  '5a49d7244410a25c013e30ba0fb8f304c52aa732474407091042a3d29455ec60'
+  '41358649d583a629def7253555a68b0e5bbcaef50af43a8ea739c3bb49ea8c7f'
+  '36928ee323a84d8eb75460619b8e2b6493ea6e03f438c0820f73aa79a58cf9b2'
+  '05616703ad898f967b7055bdc6dc6c5aab33257005c2ef9d87d55af15c12927b'
+  '811b14f69133ba3198d8af887b5609f8c3939f7ed30dda23e9155de9752605c9'
+  '9c2dee249ba6fd79eb8d8142a4591e6a64d88d44d2bf49d486499f70c31b5bf3'
+  '03ec2d6e504cc5777eb13e057ad99e0b765bfb928f7aa78d78636ad3e2da91c6'
+  '4507394cdde5e4944a1ab89579aeecc4c432e0e644f61ad8f0921a9f055c0d46'
+  '0e7722c31d0eeabebeeb77e2218fff089828c344c3a2aa39f79417e2367e4e0a'
+  '390270f78c8781db4966f0bdfe8a41ef0e1c43d479308d9ec57a4e604bdac7ed'
+  '97cab216e394da91881f92a6ef270da86ac41e5e02469a901f5e869d867a3dba'
+  '1b15db1cfd50d1f812a6ddbaf07f06e9489af3ba7c726f1cb404dde9ab74e15c'
+  '82420b1cd9495ea3c85ea7b0781e759041f099915fca8f4e27073d01a675eb6b'
+  'dec3e391610108cf83b5993ceb110ae55c2fd589810fa37d968c65f7e8c3148f'
+  '4ece2726d928128a1301447150a02434bcb9f091d19579e541fc64ec406d097c'
+  '2c9f387ca68eb896430cd445bf81acd6354fe5b3a5447c679ce03bb3cdd54898'
+  '88620fb4c05734f0da4e2ea7098d40ff8bdafe2485ab449085da769550ae18b6'
+  'cc6e3237f7f4ba1f29d3e2c400a97d75ed4c12292b27a417cd0c365e0c5cc7fa'
+  '9d3d1a967e986a0ff9d5f21215b4626688876a7e61368f121db4ac4c7c3bb0bb'
+  '54a003b4ab10d2bd9b4c4f2cf1399e11e77c187c605790242cfcd83b4f7ba374'
+  '1da45ef515f540733b2bdcb2649c153ac75932bde2dbb7c77f7ebcc5608cde50'
+  'e41d8a575ebd2b5daaae4f23bb88484aab78ced7e64bb97db21b5c9985277c4f'
+  '8042b568a2ec2af1050dc6bd16eb18751129458791970f579c906cc8b2ad7649'
+  '864f200b9118dcf0a5954c4b6a0cfd0831f57e4529f4ae9ea6e252116482f917'
+  'c1f8a7cd2eb63e1dc1a4c1e35618cf8c8e34714e0634d91c293f70a4335b7122'
+  'a2b2db8f98c0982861f0baba976adce68c6c14a84924bdfee11b93c6ba6f5197'
+  '6f175cb93f55d043deaa5257acf2889b3135a4730aa14f24f60e3757101b7fba'
+  'd75fdd487921ac7ceeeaf385d952a9376b872da8829c4f3c07e6833b58c59029'
+  '899f036e85640d3aa07a255bdf256231363cb16461f099540b39e01c8eb689c3'
+  '278c471cab12b68bcd9544803da6aecfd406a550a88c7558219df46561091904'
+  '969fb6e096746b54d14ec2b8c23ba27b3c0597dd06bfefcdb3cffea0b0c689f7'
+  '5fa2643830601077d48fc741be66abf3dbf801f506b82993b8c6b3a9c717cde8'
+  '334c2f33a8d242139a0150904ff2c150d4c72986e26d09e81d5bba16637c4faa'
+  '099d811aadba5d96fc445e48b83fc5ab29d9814d4d39d89632e83f55dcf59901'
+  'c877faccb100af4d06c0e0814282166a35da885b0e15d98a1e550165688e68b9'
+  'adec9b792c956b585eec8140f988312ddcb5775f7b52c617c9cdf9d98067101e'
+  '5f196128aef24d9cd656b49b0db4d6810bc5b14956cad32ae4b8d45717cf1b5e'
+  '047a20035a7414299d572c64fb2f9371de3e3622151fadae10475572829f15dd'
+  '5d725ba0f818b3c006b2053ac51b9405a35266a226d953e37684528390a20bfb'
+  'a68e24641848ef3c06c2486016ef70e4a8bfe45104249e5dd5f1164a877c7c63'
+  '072a6aac3f4a9b320fb6930845ce947cd9a9ae663879b3b0a472180173b26ca4'
+  '457c40b341080b268081e0aaab7ca858c5513bc152723473406783df76e4b786'
+  'c785ed811876b4f08921ab09a00469acc130943d2bf1a1a9f5fdfedf638f8c2e'
+  '10add5e6bc5626c9e7a95c852b674d680e688241785920a736eb1e8258bb85f1'
+  '4a46af6d19bac6b0aec2ce7c126db10cd812916333c335593c6c9318ca12b425'
+  'cf45ae0997017a54863bb659442987a2446440f390f19f21d17883a478669d53'
+  'b9951dd48b72c48ff86170c8a23689f446b2c08f9abc9ffe1f53dceaeae07a4d'
+  '86f9c93be7d6e2b9f5f150c13a764f135fc14cc8f2f3584173d7ab8e6c9d0768'
+  '10962543be0fa26c5f586f466bf81de0ae4b4c9aa45b54172472c1b67cbea2b1'
+  '419aa67a5f80d8669cc7ac53ffc97fd4468ec654777baff427ee201f53b77c11'
+  '8dfc6f05897b8264108aa23c2eb7c8463c745de20a762b5e5f2776fab7c43e5c'
+  '658ff9c960a94c9990cef8538483010c08eccf00bfa41021314f0771ac0a6e7f'
+  '986f711c848b2c10a742136f2ff4d15cbe25d0ffd69c1481e568d00ee4409f1b'
+  'd664967ddccf938b074edf866b43bd8d12a544922217608a272eaf895c34061e'
+  'f7fb75544bf08c9f7c011b3052cd4a3147869eb54449b7bf8add65ea1a717122'
+  'a57f2aeac8d1881e53dcab9b38fd3c408f262eebbb4d22417f534f66287975a7'
+  '0515ef398d9f11e571958d2388bba37ea7ee7b145c26de374b89c7c43a54a54f'
+  '581e79ad3f778a9aa8f191f5d207f386406ef356f6927ddf1041467633d9eeb1'
+  '6343a9b2c5c72d841b648ff4ffd72565ecc6af0dac96b84e00c7e9279529961c'
+  '8e312ffd081ddfcb881b6677ae5d6f6787207a95d709a3ace3d3a0f6f509a7ec'
+  '651e8293b0da18f7a3767e8107675efaa1fc56147c2d80172f5d6a243796a6d9'
+  '4eaa3bc618887421070904adbd1bca5270ff44d5042fc1f128a6c7732c5feb7f'
+  '6be080a7ccd3063551ef2f170db27b0b9fea2e48e293e333b41a46ad116aec31'
+  '3f0178124eb694bd33149572f64741b66932d91f05b3d889d1ce2c589755b10f'
+  'dc4ad2eda1a7262db926e45da08a6ed9f75ab86653e9a24d82333f50ac7b00cd'
+  '0cb4a5443efe05997a4cc35c1f76b694ceb5ab41f6bff6b36707c9282ea2b8bc'
+)

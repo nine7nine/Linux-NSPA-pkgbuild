@@ -44,37 +44,28 @@ Note we do the same check for *prev* in select_idle_sibling() as well.
 
 Signed-off-by: Ze Gao <zegao@tencent.com>
 ---
- kernel/sched/fair.c | 13 ++++++++-----
- 1 file changed, 8 insertions(+), 5 deletions(-)
+ 0 files changed
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 533547e3c90a..9ef6e74c6b2a 100644
+index cd4077d..209ec6f 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -7511,16 +7511,19 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
+@@ -9202,14 +9202,16 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
  	 */
  	lockdep_assert_irqs_disabled();
  
--	if ((available_idle_cpu(target) || sched_idle_cpu(target)) &&
--	    asym_fits_cpu(task_util, util_min, util_max, target))
+-	if (choose_idle_cpu(target, p) &&
 +	if (cpumask_test_cpu(target, p->cpus_ptr) &&
-+		(available_idle_cpu(target) || sched_idle_cpu(target)) &&
-+		asym_fits_cpu(task_util, util_min, util_max, target))
++	    choose_idle_cpu(target, p) &&
+ 	    asym_fits_cpu(task_util, util_min, util_max, target))
  		return target;
  
  	/*
  	 * If the previous CPU is cache affine and idle, don't be stupid:
  	 */
 -	if (prev != target && cpus_share_cache(prev, target) &&
--	    (available_idle_cpu(prev) || sched_idle_cpu(prev)) &&
--	    asym_fits_cpu(task_util, util_min, util_max, prev)) {
 +	if (cpumask_test_cpu(prev, p->cpus_ptr) &&
-+		prev != target &&
-+		cpus_share_cache(prev, target) &&
-+		(available_idle_cpu(prev) || sched_idle_cpu(prev)) &&
-+		asym_fits_cpu(task_util, util_min, util_max, prev)) {
++	    prev != target && cpus_share_cache(prev, target) &&
+ 	    choose_idle_cpu(prev, p) &&
+ 	    asym_fits_cpu(task_util, util_min, util_max, prev)) {
  
- 		if (!static_branch_unlikely(&sched_cluster_active) ||
- 		    cpus_share_resources(prev, target))
--- 
-2.41.0

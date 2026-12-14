@@ -1,0 +1,447 @@
+From a643a82e27eeb681cff6f8c1270eb565579d6157 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Wed, 18 Nov 2026 10:20:36 +0100
+Subject: [PATCH] mm: flush stale TLB entries before installing a CoW'ed folio
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Zapping PTEs in zap_pte_range() defers the TLB flush until after dropping
+the PTL for clean page-cache folios.
+
+A concurrent write fault in a MAP_PRIVATE mapping can then CoW the
+page-cache folio and install a new anon folio without a prior TLB
+flush:
+
+	CPU0				CPU1
+	LOAD(ADDR)
+	 -> #PF
+	    installs R/O PTE -> A
+					fuse_open()
+					 -> invalidate_inode_pages2()
+					    -> zap_pte_range()
+					       clears R/O PTE
+					       // delayed flush
+	// Other CPUs (incl CPU0) still cache ADDR -> A
+	STORE(ADDR)
+	 -> #PF
+	    do_cow_fault()
+	    copies A to B, installs R/W PTE -> B
+	    // no TLB flush: PTE was none
+
+CPUs with stale TLB entries will still read from the old folio while writes
+go to the new folio, until the TLB is flushed.
+
+We really must process pending TLB flushes if we are not faulting the
+same folio back in.
+
+Fix it by flushing the TLB before installing an anon (CoW'ed) folio in
+set_pte_range() if a TLB flush is pending. Zapping itself stays as fast
+as before.
+
+Other faults are not affected: unmap_mapping_*() users only remove
+folios from the page-cache after their own TLB flush, so until then, a
+refault maps the same folio again. The exception is a concurrent
+invalidation that removes the already-unmapped folio from the
+page-cache before the zapper flushed the TLB; that is an unlikely corner
+case that we'll not handle for now.
+
+Note that we don't care about MADV_DONTNEED followed by a new read
+fault, as MADV_DONTNEED only guarantees its semantics once the operation
+completed. CoW faults will flush the TLB either way.
+
+For example, imagine that MADV_DONTNEED zaps a page-cache folio and
+doesn't flush the TLB (but still holds a reference). If the page-cache
+replaces the folio, a new read fault might map the new folio without
+flushing the TLB. That's okay, as MADV_DONTNEED did not complete yet.
+Same applies to MADV_DONTNEED of CoW'ed folios when re-faulting the
+page-cache folio.
+
+Memory reclaim, which removes folios from the page-cache before performing
+its own batched TLB flush, will be handled separately.
+
+Fixes: 1da177e4c3f4 ("Linux-2.6.12-rc2")
+Reported-by: Cenk Yılmaz <cenk@deepfinresearch.com>
+Debugged-by: Cenk Yılmaz <cenk@deepfinresearch.com>
+Cc: stable@vger.kernel.org
+Tested-by: Cenk Yılmaz <cenk@deepfinresearch.com>
+Reviewed-by: Jose A. Perez de Azpillaga <azpijr@gmail.com>
+Reviewed-by: Zi Yan <ziy@nvidia.com>
+Link: https://patch.msgid.link/20261118-file_folio_flush-v1-1-e9e739ed14e0@kernel.org
+Reviewed-by: Vlastimil Babka (SUSE) <vbabka@kernel.org>
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+---
+ mm/memory.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/mm/memory.c b/mm/memory.c
+index c966b3fe48b164..05d350efc84bb0 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -5854,6 +5854,12 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
+ 	/* copy-on-write page */
+ 	if (write && !(vma->vm_flags & VM_SHARED)) {
+ 		VM_BUG_ON_FOLIO(nr != 1, folio);
++		/*
++		 * Concurrent zapping might have dropped the PTL but not flushed
++		 * the TLB yet. Flush before installing a new folio.
++		 */
++		if (mm_tlb_flush_pending(vma->vm_mm))
++			flush_tlb_page(vma, addr);
+ 		folio_add_new_anon_rmap(folio, vma, addr, RMAP_EXCLUSIVE);
+ 		folio_add_lru_vma(folio, vma);
+ 	} else {
+
+From ca13678be3c2a07a903210d92c1ad8f4a9bf1c66 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Wed, 18 Nov 2026 10:20:37 +0100
+Subject: [PATCH] mm/vmscan: flush deferred writable TLB entries before
+ unlocking the folio
+
+try_to_unmap() with TTU_BATCH_FLUSH transfers the PTE dirty bit to the
+folio and defers the TLB flush.
+
+Reclaim must flush the TLB before unlocking the folio, otherwise stale
+writable TLB entries might be left behind temporarily: writeback started
+by other mechanisms (e.g., fsync) will not find any mappings in
+folio_mkclean(), so it will neither write-protect nor flush anything.
+
+A write through a stale TLB entry after the folio was cleaned gets lost
+once the folio is reclaimed.
+
+However, reclaim currently does not flush the TLB if the now-dirty folio
+does not get written back (e.g., gets activated or kept instead). Fix it
+by flushing right after try_to_unmap() if the folio is dirty, which makes
+the existing flush before pageout() unnecessary.
+
+For dirty page-cache folios that reclaim activates, we will now flush the
+TLB immediately after unmapping them instead of batching the flush, which
+is the right thing to do. Performance-wise, it shouldn't really matter
+much, because folios with dirty PTEs are usually young and reclaim won't
+even try to unmap them.
+
+Fixes: d950c9477d51 ("mm: defer flush of writable TLB entries")
+Cc: stable@vger.kernel.org
+Reviewed-by: Jose A. Perez de Azpillaga <azpijr@gmail.com>
+Reviewed-by: Johannes Weiner <hannes@cmpxchg.org>
+Acked-by: Zi Yan <ziy@nvidia.com>
+Link: https://patch.msgid.link/20261118-file_folio_flush-v1-2-e9e739ed14e0@kernel.org
+Acked-by: Vlastimil Babka (SUSE) <vbabka@kernel.org>
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+---
+ mm/vmscan.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 6a1af9b92349fb..053f8e437bdd81 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -1455,6 +1455,12 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 				flags |= TTU_SYNC;
+ 
+ 			try_to_unmap(folio, flags);
++			/*
++			 * Flush deferred writable TLB entries before we could
++			 * drop the folio lock and others could start writeback.
++			 */
++			if (folio_test_dirty(folio))
++				try_to_unmap_flush_dirty();
+ 			if (folio_mapped(folio)) {
+ 				stat->nr_unmap_fail += nr_pages;
+ 				if (!was_swapbacked &&
+@@ -1496,12 +1502,6 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 			if (!sc->may_writepage)
+ 				goto keep_locked;
+ 
+-			/*
+-			 * Folio is dirty. Flush the TLB if a writable entry
+-			 * potentially exists to avoid CPU writes after I/O
+-			 * starts and then write it out here.
+-			 */
+-			try_to_unmap_flush_dirty();
+ 			switch (pageout(&ctx, mapping, folio, folio_list)) {
+ 			case PAGE_KEEP:
+ 				goto keep_locked;
+
+From e81dfb6df941a84ec004b1eff0a5492ca919d537 Mon Sep 17 00:00:00 2001
+From: Daniel Wade <danjwade95@gmail.com>
+Date: Tue, 17 Nov 2026 20:36:22 +1030
+Subject: [PATCH] mm/memory: mark unshare copies dirty to fix MADV_FREE data
+ loss
+
+wp_page_copy() only calls pte_mkdirty() for write faults, so the copy it
+makes for FAULT_FLAG_UNSHARE comes out clean. Nothing marks the folio
+dirty either and there is no swap entry.
+
+Unshare faults come from R/O GUP pins, like process_vm_readv() on a page
+shared with a child. If the process forks after the pin is gone,
+MADV_FREE in one of them marks the folio lazyfree and reclaim frees it.
+The other process then reads zeroes.
+
+Mark the copy's PTE dirty. pte_mkdirty() also sets soft-dirty on x86, so
+take soft-dirty from the old PTE in both directions.
+
+Side effect: smaps and numa_maps count an unshare copy as Private_Dirty
+or Shared_Dirty rather than _Clean.
+
+Fixes: c89357e27f20 ("mm: support GUP-triggered unsharing of anonymous pages")
+Suggested-by: David Hildenbrand (Arm) <david@kernel.org>
+Cc: stable@vger.kernel.org
+Signed-off-by: Daniel Wade <danjwade95@gmail.com>
+Reviewed-by: David Hildenbrand (Arm) <david@kernel.org>
+Link: https://patch.msgid.link/20261117100622.807-1-danjwade95@gmail.com
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+---
+ mm/memory.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mm/memory.c b/mm/memory.c
+index cd954afb146f47..aa6e5932319747 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -4149,8 +4149,11 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		entry = folio_mk_pte(new_folio, vma->vm_page_prot);
+ 		entry = pte_sw_mkyoung(entry);
+ 		if (unlikely(unshare)) {
++			entry = pte_mkdirty(entry);
+ 			if (pte_soft_dirty(vmf->orig_pte))
+ 				entry = pte_mksoft_dirty(entry);
++			else
++				entry = pte_clear_soft_dirty(entry);
+ 			if (pte_uffd(vmf->orig_pte)) {
+ 				entry = pte_mkuffd(entry);
+ 				if (userfaultfd_rwp(vma))
+
+From 40e0fcedf9c39c3a4a0100323c101506b4206394 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Wed, 25 Nov 2026 10:34:46 +0100
+Subject: [PATCH] mm/rmap: avoid reusing batched TLB flush generations
+
+mm->tlb_flush_batched packs a 15-bit pending and a 15-bit flushed
+counter into one atomic_t, and resets both once pending gets large.
+flush_tlb_batched_pending() updates flushed with a cmpxchg() against the
+value it read before flushing.
+
+If the counters get reset and reach that same value again while
+flush_tlb_mm() is running, the cmpxchg() succeeds and unmaps that
+happened in the meantime are considered flushed. A later zap can then
+skip the flush and leave stale writable TLB entries behind.
+
+Use two separate counters, never reset pending, and let the flusher
+simply store the pending value it read before flushing. To keep pending
+from wrapping around to flushed, pull flushed to pending - 1 once
+pending is more than INT_MAX ahead.
+
+Preventing the wrapping is primarily required because
+try_to_unmap_flush() as called from migration and reclaim code does
+*not* go through flush_tlb_batched_pending(), as it does not iterate
+MMs. So if nothing in the MM triggers flush_tlb_batched_pending(), there
+would be a problem.
+
+As the separate counters are no longer read atomically together, we must
+read "flushed" before "pending" (acquire/release), so a reader can never
+pair a just moved-forward "flushed" value with an older "pending" value.
+
+We'll leave the barrier() between clearing the PTE and incrementing
+"pending" alone for now: it should be a smp_mb__before_atomic(), but
+existing arch code (x86: inc_mm_tlb_gen(), arm64: dsb(ishst) before the
+TLBI, riscv: fully-ordered xchg() in ptep_get_and_clear()) implies a
+barrier. This should be cleaned up or documented separately.
+
+As dup_mm() copies the counters using memcpy() while they can get
+updated concurrently, a newly forked child could end up with "flushed"
+being "pending + 1" and we could skip a later flush in the child. In
+theory, this might have been possible before (load tearing), but two
+separate counters make that easier to trigger. So let's just reset them to
+0 during fork(). Put it into the existing init_tlb_flush_pending() and
+rename the function to make the name better match the wider scope.
+
+Note: if a flusher stalls between reading "pending" and storing it,
+while "pending" advances by an exact multiple of 2^32, the counters
+could compare equal and we could miss a flush. The same applies to a
+writer that stalls while moving "flushed" forward.
+
+That is irrelevant in practice: both hold the PTL, so without PREEMPT_RT
+they cannot get preempted, and wrapping within the ~20s soft lockup and
+RCU stall timeouts would require more than 200 million batched unmaps
+per second on a single mm, which is impossible in practice. Even with
+PREEMPT_RT or long vCPU preemption, we would need minutes of unmap and
+refault churn while the stalled task stays off the CPU, which is highly
+unlikely and not a realistic attack vector.
+
+This effectively adds 4 bytes to mm_struct. However, on common 64-bit
+configs it fits into the existing padding, leaving the size unchanged.
+
+[ david: use atomic_t instead of atomic64_t, reset counters during fork(),
+         adjust description ]
+
+Fixes: 5ee2fa2f0636 ("mm/rmap: fix potential batched TLB flush race")
+Cc: stable@vger.kernel.org
+Reported-by: Kirk Swidowski <swidowski@google.com>
+Signed-off-by: Andrew Morton <akpm@linux-foundation.org>
+Reviewed-by: Huang Ying <ying.huang@linux.alibaba.com>
+Reviewed-by: Harry Yoo (Meta) <harry@kernel.org>
+Reviewed-by: Jose A. Perez de Azpillaga <azpijr@gmail.com>
+Link: https://patch.msgid.link/20261125-rmap-v2-1-0ba817662eac@kernel.org
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+---
+ include/linux/mm_inline.h |  6 +++-
+ include/linux/mm_types.h  |  3 +-
+ kernel/fork.c             |  2 +-
+ mm/rmap.c                 | 70 +++++++++++++++++----------------------
+ 4 files changed, 39 insertions(+), 42 deletions(-)
+
+diff --git a/include/linux/mm_inline.h b/include/linux/mm_inline.h
+index ab69b9930893ff..71fa0596ff6f76 100644
+--- a/include/linux/mm_inline.h
++++ b/include/linux/mm_inline.h
+@@ -551,9 +551,13 @@ static inline bool anon_vma_name_eq(struct anon_vma_name *anon_name1,
+ 
+ void pfnmap_track_ctx_release(struct kref *ref);
+ 
+-static inline void init_tlb_flush_pending(struct mm_struct *mm)
++static inline void mm_init_tlb_flush(struct mm_struct *mm)
+ {
+ 	atomic_set(&mm->tlb_flush_pending, 0);
++#ifdef CONFIG_ARCH_WANT_BATCHED_UNMAP_TLB_FLUSH
++	atomic_set(&mm->tlb_flush_batch_pending, 0);
++	atomic_set(&mm->tlb_flush_batch_flushed, 0);
++#endif
+ }
+ 
+ static inline void inc_tlb_flush_pending(struct mm_struct *mm)
+diff --git a/include/linux/mm_types.h b/include/linux/mm_types.h
+index 1ed35d258d2e36..9f51a0ec674511 100644
+--- a/include/linux/mm_types.h
++++ b/include/linux/mm_types.h
+@@ -1407,7 +1407,8 @@ struct mm_struct {
+ 		atomic_t tlb_flush_pending;
+ #ifdef CONFIG_ARCH_WANT_BATCHED_UNMAP_TLB_FLUSH
+ 		/* See flush_tlb_batched_pending() */
+-		atomic_t tlb_flush_batched;
++		atomic_t tlb_flush_batch_pending;
++		atomic_t tlb_flush_batch_flushed;
+ #endif
+ 		struct uprobes_state uprobes_state;
+ #ifdef CONFIG_PREEMPT_RT
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 77d6c8fc38c669..63014f5fef42f3 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -1109,7 +1109,7 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
+ 	mm_pasid_init(mm);
+ 	RCU_INIT_POINTER(mm->exe_file, NULL);
+ 	mmu_notifier_subscriptions_init(mm);
+-	init_tlb_flush_pending(mm);
++	mm_init_tlb_flush(mm);
+ #if defined(CONFIG_TRANSPARENT_HUGEPAGE) && !defined(CONFIG_SPLIT_PMD_PTLOCKS)
+ 	mm->pmd_huge_pte = NULL;
+ #endif
+diff --git a/mm/rmap.c b/mm/rmap.c
+index 65646ed6fc4536..038435994b99a2 100644
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -731,22 +731,12 @@ void try_to_unmap_flush_dirty(void)
+ 		try_to_unmap_flush();
+ }
+ 
+-/*
+- * Bits 0-14 of mm->tlb_flush_batched record pending generations.
+- * Bits 16-30 of mm->tlb_flush_batched bit record flushed generations.
+- */
+-#define TLB_FLUSH_BATCH_FLUSHED_SHIFT	16
+-#define TLB_FLUSH_BATCH_PENDING_MASK			\
+-	((1 << (TLB_FLUSH_BATCH_FLUSHED_SHIFT - 1)) - 1)
+-#define TLB_FLUSH_BATCH_PENDING_LARGE			\
+-	(TLB_FLUSH_BATCH_PENDING_MASK / 2)
+-
+ static void set_tlb_ubc_flush_pending(struct mm_struct *mm, pte_t pteval,
+ 		unsigned long start, unsigned long end)
+ {
+ 	struct tlbflush_unmap_batch *tlb_ubc = &current->tlb_ubc;
+-	int batch;
+ 	bool writable = pte_dirty(pteval);
++	unsigned int pending, flushed;
+ 
+ 	if (!pte_accessible(mm, pteval))
+ 		return;
+@@ -755,23 +745,21 @@ static void set_tlb_ubc_flush_pending(struct mm_struct *mm, pte_t pteval,
+ 	tlb_ubc->flush_required = true;
+ 
+ 	/*
+-	 * Ensure compiler does not re-order the setting of tlb_flush_batched
++	 * Ensure compiler does not re-order the pending count update
+ 	 * before the PTE is cleared.
+ 	 */
+ 	barrier();
+-	batch = atomic_read(&mm->tlb_flush_batched);
+-retry:
+-	if ((batch & TLB_FLUSH_BATCH_PENDING_MASK) > TLB_FLUSH_BATCH_PENDING_LARGE) {
+-		/*
+-		 * Prevent `pending' from catching up with `flushed' because of
+-		 * overflow.  Reset `pending' and `flushed' to be 1 and 0 if
+-		 * `pending' becomes large.
+-		 */
+-		if (!atomic_try_cmpxchg(&mm->tlb_flush_batched, &batch, 1))
+-			goto retry;
+-	} else {
+-		atomic_inc(&mm->tlb_flush_batched);
+-	}
++	atomic_inc(&mm->tlb_flush_batch_pending);
++
++	/*
++	 * If no flusher ran for a long time, "pending" could wrap around and
++	 * catch up with "flushed". Move "flushed" forward to prevent that.
++	 */
++	pending = atomic_read(&mm->tlb_flush_batch_pending);
++	flushed = atomic_read(&mm->tlb_flush_batch_flushed);
++	if (unlikely(pending - flushed > INT_MAX))
++		/* Pairs with atomic_read_acquire() in flush_tlb_batched_pending() */
++		atomic_set_release(&mm->tlb_flush_batch_flushed, pending - 1);
+ 
+ 	/*
+ 	 * If the PTE was dirty then it's best to assume it's writable. The
+@@ -805,25 +793,29 @@ static bool should_defer_flush(struct mm_struct *mm, enum ttu_flags flags)
+  * if required. This will cost one additional flush per reclaim cycle paid
+  * by the first operation at risk such as mprotect and mumap.
+  *
+- * This must be called under the PTL so that an access to tlb_flush_batched
+- * that is potentially a "reclaim vs mprotect/munmap/etc" race will synchronise
++ * This must be called under the PTL so that an access to the batch counters
++ * that is potentially a "reclaim vs mprotect/munmap/etc" race will synchronize
+  * via the PTL.
+  */
+ void flush_tlb_batched_pending(struct mm_struct *mm)
+ {
+-	int batch = atomic_read(&mm->tlb_flush_batched);
+-	int pending = batch & TLB_FLUSH_BATCH_PENDING_MASK;
+-	int flushed = batch >> TLB_FLUSH_BATCH_FLUSHED_SHIFT;
++	/*
++	 * Read flushed before pending. Pairs with atomic_set_release() in
++	 * set_tlb_ubc_flush_pending(), which updates flushed without a flush.
++	 */
++	const int flushed = atomic_read_acquire(&mm->tlb_flush_batch_flushed);
++	const int pending = atomic_read(&mm->tlb_flush_batch_pending);
+ 
+-	if (pending != flushed) {
+-		flush_tlb_mm(mm);
+-		/*
+-		 * If the new TLB flushing is pending during flushing, leave
+-		 * mm->tlb_flush_batched as is, to avoid losing flushing.
+-		 */
+-		atomic_cmpxchg(&mm->tlb_flush_batched, batch,
+-			       pending | (pending << TLB_FLUSH_BATCH_FLUSHED_SHIFT));
+-	}
++	if (pending == flushed)
++		return;
++
++	flush_tlb_mm(mm);
++	/*
++	 * Only set "flushed" equal to "pending" after flushing the TLB.
++	 * Racing flushers that store an older value can only cause an extra
++	 * flush.
++	 */
++	atomic_set(&mm->tlb_flush_batch_flushed, pending);
+ }
+ #else
+ static void set_tlb_ubc_flush_pending(struct mm_struct *mm, pte_t pteval,

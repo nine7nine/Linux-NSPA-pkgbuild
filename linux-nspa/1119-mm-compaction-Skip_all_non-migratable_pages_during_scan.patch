@@ -47,18 +47,15 @@ Signed-off-by: Khalid Aziz <khalid.aziz@oracle.com>
 Suggested-by: Steve Sistare <steven.sistare@oracle.com>
 Reviewed-by: Anthony Yznaga <anthony.yznaga@oracle.com>
 ---
- include/linux/migrate.h | 16 +++++++++++++++
- mm/compaction.c         | 44 +++++++++++++++++++++++++++++++++++++----
- mm/migrate.c            | 14 -------------
- 3 files changed, 56 insertions(+), 18 deletions(-)
+ 0 files changed
 
 diff --git a/include/linux/migrate.h b/include/linux/migrate.h
-index 2ce13e8a309b..65ca7db12330 100644
+index 78424b3..546233a 100644
 --- a/include/linux/migrate.h
 +++ b/include/linux/migrate.h
-@@ -141,6 +141,22 @@ const struct movable_operations *page_movable_ops(struct page *page)
- 		((unsigned long)page->mapping - PAGE_MAPPING_MOVABLE);
- }
+@@ -109,6 +109,22 @@ static inline void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *p
+ 
+ #endif /* CONFIG_MIGRATION */
  
 +static inline
 +int folio_expected_refs(struct address_space *mapping,
@@ -77,13 +74,13 @@ index 2ce13e8a309b..65ca7db12330 100644
 +}
 +
  #ifdef CONFIG_NUMA_BALANCING
- int migrate_misplaced_folio(struct folio *folio, struct vm_area_struct *vma,
- 			   int node);
+ int migrate_misplaced_folio_prepare(struct folio *folio,
+ 		struct vm_area_struct *vma, int node);
 diff --git a/mm/compaction.c b/mm/compaction.c
-index 807b58e6eb68..b1fbd3c92518 100644
+index a049415..02656d5 100644
 --- a/mm/compaction.c
 +++ b/mm/compaction.c
-@@ -844,6 +844,42 @@ static bool too_many_isolated(struct compact_control *cc)
+@@ -808,6 +808,42 @@ static bool too_many_isolated(struct compact_control *cc)
  	return too_many;
  }
  
@@ -126,7 +123,7 @@ index 807b58e6eb68..b1fbd3c92518 100644
  /**
   * skip_isolation_on_order() - determine when to skip folio isolation based on
   *			       folio order and compaction target order
-@@ -1133,12 +1169,12 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
+@@ -1094,12 +1130,12 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
  			goto isolate_fail;
  
  		/*

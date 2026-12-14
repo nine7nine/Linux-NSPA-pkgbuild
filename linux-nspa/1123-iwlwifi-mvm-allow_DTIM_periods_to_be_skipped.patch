@@ -11,14 +11,13 @@ remove it to allow DTIM periods to be skipped on radar channels.
 
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
 ---
- drivers/net/wireless/intel/iwlwifi/mvm/power.c | 15 +--------------
- 1 file changed, 1 insertion(+), 14 deletions(-)
+ 0 files changed
 
 diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/power.c b/drivers/net/wireless/intel/iwlwifi/mvm/power.c
-index bc363e8427e4..ac233ffdbd61 100644
+index 46792c5..c866399 100644
 --- a/drivers/net/wireless/intel/iwlwifi/mvm/power.c
 +++ b/drivers/net/wireless/intel/iwlwifi/mvm/power.c
-@@ -282,19 +282,6 @@ static bool iwl_mvm_power_allow_uapsd(struct iwl_mvm *mvm,
+@@ -281,19 +281,6 @@ static bool iwl_mvm_power_allow_uapsd(struct iwl_mvm *mvm,
  	return data.allow_uapsd;
  }
  
@@ -37,8 +36,8 @@ index bc363e8427e4..ac233ffdbd61 100644
 -
  static void iwl_mvm_power_config_skip_dtim(struct iwl_mvm *mvm,
  					   struct ieee80211_vif *vif,
- 					   struct iwl_mac_power_cmd *cmd)
-@@ -321,7 +308,7 @@ static void iwl_mvm_power_config_skip_dtim(struct iwl_mvm *mvm,
+ 					   struct iwl_mac_power_cmd_v2 *cmd)
+@@ -320,7 +307,7 @@ static void iwl_mvm_power_config_skip_dtim(struct iwl_mvm *mvm,
  		unsigned int dtimper_tu = dtimper * link_conf->beacon_int;
  		unsigned int skip;
  
@@ -47,4 +46,3 @@ index bc363e8427e4..ac233ffdbd61 100644
  			rcu_read_unlock();
  			return;
  		}
-
