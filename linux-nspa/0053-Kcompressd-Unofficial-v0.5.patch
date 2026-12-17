@@ -238,7 +238,7 @@ index 90a551a..ff87d2f 100644
 +
  #endif /* CONFIG_SWAP */
  
- extern const struct swap_ops swap_bdev_ops;
+ static inline bool swap_cache_folio_mappable(struct folio *folio,
 diff --git a/mm/vmscan.c b/mm/vmscan.c
 index 4ac7811..a0d8b0d 100644
 --- a/mm/vmscan.c

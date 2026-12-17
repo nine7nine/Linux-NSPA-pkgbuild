@@ -8,7 +8,7 @@ This repo contains customized PREEMPT_RT kernel packages that have additional
 patchwork and out-of-tree features added. Patchwork taken from CachyOS, Intel,
 Google, KernelToast, Mainline/Upstream and various other sources.
 
-Current package: Linux-7.3.8-rt2-1-nspa.
+Current package: Linux-7.3.9-rt2-1-nspa.
 
 ### Features/Patchwork:
 
