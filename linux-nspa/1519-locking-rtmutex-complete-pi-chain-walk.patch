@@ -1,0 +1,578 @@
+From: Mathieu Desnoyers <mathieu.desnoyers@efficios.com>
+Date: Thu, 17 Dec 2026 13:42:47 -0500
+Subject: [PATCH v4 4/8] locking/rtmutex: Do not stop the chain walk at an owner whose top waiter changed
+Message-ID: <20261217184253.949709-5-mathieu.desnoyers@efficios.com>
+
+rt_mutex_adjust_prio_chain() stops the walk at an owner when the top
+waiter of the previous lock is not the owner's top pi waiter. The check
+assumes that the owner's priority does not depend on this waiter. But
+the walk can have just lowered this waiter below another pi waiter. The
+owner's priority then dropped, and the walk stops anyway.
+
+For example, O and M are SCHED_OTHER tasks. A task points to the lock
+it waits on, and a lock points to its owner:
+
+    W (FIFO 50) -> L3 -> M -> L2 -> O
+                         ^
+                         |
+    Z (FIFO 20) -> L1 ---+
+
+M and O run at 50, the priority of W.
+
+Then another task sets W to SCHED_OTHER with sched_setscheduler(). The
+walk from W gives M the priority of Z, 20. W is still the top waiter of
+L3, but Z is now the top pi waiter of M. So the walk stops at M. O
+keeps running at 50 instead of 20 until it releases L2.
+
+A waiter which times out hits the same check one owner later.
+remove_waiter() lowers the first owner itself, then starts the walk
+there with no top waiter. So on a chain of three owners, the walk can
+stop at the second one.
+
+Fix this by removing the check. At the same owner, the next check still
+stops the walk when the owner's waiter on the next lock already has the
+owner's priority. With deadlock detection on, that check stops only the
+requeueing, like the removed check.
+
+The top_waiter_moves and top_waiter_moves_timeout cases of
+futex_lock_pi_inherit fail without this patch and pass with it, with
+and without PREEMPT_RT.
+
+The Sashiko AI review of a series on SCHED_DEADLINE found this bug.
+
+Fixes: 23f78d4a03c5 ("[PATCH] pi-futex: rt mutex core")
+Signed-off-by: Mathieu Desnoyers <mathieu.desnoyers@efficios.com>
+Cc: stable@vger.kernel.org
+Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
+Link: https://lore.kernel.org/all/20261217184253.949709-5-mathieu.desnoyers@efficios.com/
+
+[NSPA: refresh the existing PI selftest to v4, include the two matching
+chain-walk cases, drop obsolete PI-support skips per upstream review,
+and mark unused signal parameters. Retain the existing
+0012 spin/RCU adaptation and the other selected runtime PI fixes.]
+Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
+---
+diff --git a/kernel/locking/rtmutex.c b/kernel/locking/rtmutex.c
+--- a/kernel/locking/rtmutex.c
++++ b/kernel/locking/rtmutex.c
+@@ -806,23 +806,14 @@
+ 	 * Drop out, when the task has no waiters. Note,
+ 	 * top_waiter can be NULL, when we are in the deboosting
+ 	 * mode!
++	 *
++	 * Do not stop when top_waiter is not the top pi waiter of @task.
++	 * The requeue [11] can have just moved it below another pi waiter,
++	 * and then the priority of @task dropped. The check below handles
++	 * the case where the priority of @task did not change.
+ 	 */
+-	if (top_waiter) {
+-		if (!task_has_pi_waiters(task))
+-			goto out_unlock_pi;
+-		/*
+-		 * If deadlock detection is off, we stop here if we
+-		 * are not the top pi waiter of the task. If deadlock
+-		 * detection is enabled we continue, but stop the
+-		 * requeueing in the chain walk.
+-		 */
+-		if (top_waiter != task_top_pi_waiter(task)) {
+-			if (!detect_deadlock)
+-				goto out_unlock_pi;
+-			else
+-				requeue = false;
+-		}
+-	}
++	if (top_waiter && !task_has_pi_waiters(task))
++		goto out_unlock_pi;
+ 
+ 	/*
+ 	 * If the waiter priority is the same as the task priority
+diff --git a/tools/testing/selftests/futex/functional/futex_lock_pi_inherit.c b/tools/testing/selftests/futex/functional/futex_lock_pi_inherit.c
+--- a/tools/testing/selftests/futex/functional/futex_lock_pi_inherit.c
++++ b/tools/testing/selftests/futex/functional/futex_lock_pi_inherit.c
+@@ -7,15 +7,18 @@
+  *
+  * - The priority each owner runs at. A waiter blocks, times out, gets a
+  *   signal or changes its priority. The owner's priority must follow.
+- *   This is also checked along a chain of owners, and when a waiter
+- *   becomes the top waiter of its lock.
++ *   This is also checked:
++ *   - along a chain of owners;
++ *   - when a waiter becomes the top waiter of its lock;
++ *   - when the top waiter of an owner changes to a waiter on another
++ *     lock that the owner holds.
+  * - FUTEX_LOCK_PI refuses a lock cycle, and a chain deeper than
+  *   max_lock_depth, with EDEADLK.
+  * - A timeout or a signal still ends a wait in time when the owner keeps
+  *   running in userspace. The top waiter then spins in the kernel.
+  *
+- * The priority is read from /proc as prio - 100. That is 20 for
+- * SCHED_OTHER at nice 0, and -1 - n for SCHED_FIFO n.
++ * The priority is read from /proc as prio - 100. That is 20 + nice for
++ * SCHED_OTHER, and -1 - n for SCHED_FIFO n.
+  *
+  * Requirements:
+  * - the priority tests need CAP_SYS_NICE for SCHED_FIFO, and skip
+@@ -48,7 +51,6 @@
+ #define NSEC_PER_MSEC	1000000ULL
+ #define NSEC_PER_SEC	1000000000ULL
+ 
+-#define PRIO_OTHER	20
+ #define PRIO_FIFO(n)	(-1 - (n))
+ 
+ static pid_t sys_gettid(void)
+@@ -144,14 +146,22 @@
+ }
+ 
+ /*
++ * The priority of a SCHED_OTHER thread of the test: 20 + its nice value.
++ * Each priority test calls can_fifo() first, which sets it.
++ */
++static int prio_other;
++
++/*
+  * Return true if this thread may use SCHED_FIFO 80, the highest priority
+- * the tests use.
++ * the tests use. In that case, also set prio_other from this thread, which
++ * is back at SCHED_OTHER.
+  */
+ static bool can_fifo(void)
+ {
+ 	if (set_fifo(0, 80))
+ 		return false;
+ 	set_fifo(0, 0);
++	prio_other = task_prio(sys_gettid());
+ 	return true;
+ }
+ 
+@@ -170,7 +180,7 @@
+ 	atomic_int tid;
+ 	atomic_int blocking;
+ 	atomic_int done;
+-	int ret;		/* 0, or the errno of the lock of @wait */
++	int ret;		/* 0, or the errno of FUTEX_LOCK_PI on @wait */
+ 	int err;		/* 0, or the errno of the first failed call */
+ };
+ 
+@@ -232,29 +242,40 @@
+ }
+ 
+ /*
+- * Start @t and wait until it sleeps where it blocks. Return false if it
++ * Start @t and wait until it sleeps on @wait, or on release_word if it has
++ * no @wait. Name it @name, to follow it in a trace. Return false if it
+  * could not be created, if it failed, or if it did not block within 2s.
+  * Unless it could not be created, the caller must still join it.
+  */
+-static bool start_pi_thread(struct pi_thread *t)
++static bool start_pi_thread(struct pi_thread *t, const char *name)
+ {
+ 	uint64_t end = now_ns() + 2 * NSEC_PER_SEC;
++	long min = sysconf(_SC_THREAD_STACK_MIN);
++	size_t stack = 64 * 1024;
+ 	pthread_attr_t attr;
+ 	char state = 0;
+ 	int err;
+ 
+-	/* max_lock_depth starts over a thousand threads: keep stacks small. */
++	/*
++	 * The max_lock_depth test starts over a thousand threads: keep stacks
++	 * small. pthread_attr_setstacksize() refuses a size below the minimum.
++	 */
++	if (min > 0 && (size_t)min > stack)
++		stack = min;
+ 	pthread_attr_init(&attr);
+-	pthread_attr_setstacksize(&attr, 64 * 1024);
+-	err = pthread_create(&t->thread, &attr, pi_thread_fn, t);
++	err = pthread_attr_setstacksize(&attr, stack);
++	if (!err)
++		err = pthread_create(&t->thread, &attr, pi_thread_fn, t);
+ 	pthread_attr_destroy(&attr);
+ 	if (err) {
+ 		t->thread = pthread_self();
+ 		t->err = err;
+ 		atomic_store(&t->done, 1);
+-		ksft_print_msg("pthread_create: %s\n", strerror(err));
++		ksft_print_msg("cannot start a thread: %s\n", strerror(err));
+ 		return false;
+ 	}
++	/* The name only helps tracing, so ignore a failure. */
++	pthread_setname_np(t->thread, name);
+ 	while (now_ns() < end) {
+ 		if (atomic_load_explicit(&t->done, memory_order_acquire)) {
+ 			ksft_print_msg("a thread failed before blocking: %s\n",
+@@ -304,13 +325,13 @@
+ 		SKIP(return, "SCHED_FIFO not permitted: %s", strerror(errno));
+ 	release_word = 0;
+ 	pi_thread_init(&o, &l, NULL, NULL, 0, 0);
+-	ASSERT_TRUE(start_pi_thread(&o));
++	ASSERT_TRUE(start_pi_thread(&o, "o"));
+ 	pi_thread_init(&w, NULL, NULL, &l, 50, NSEC_PER_SEC);
+-	ASSERT_TRUE(start_pi_thread(&w));
++	ASSERT_TRUE(start_pi_thread(&w, "w"));
+ 	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(50)), PRIO_FIFO(50));
+ 	EXPECT_EQ(join(&w), 0);
+ 	EXPECT_EQ(w.ret, ETIMEDOUT);
+-	EXPECT_EQ(wait_prio(o.tid, PRIO_OTHER), PRIO_OTHER);
++	EXPECT_EQ(wait_prio(o.tid, prio_other), prio_other);
+ 	release_all();
+ 	EXPECT_EQ(join(&o), 0);
+ }
+@@ -325,16 +346,16 @@
+ 		SKIP(return, "SCHED_FIFO not permitted: %s", strerror(errno));
+ 	release_word = 0;
+ 	pi_thread_init(&o, &l, NULL, NULL, 0, 0);
+-	ASSERT_TRUE(start_pi_thread(&o));
++	ASSERT_TRUE(start_pi_thread(&o, "o"));
+ 	pi_thread_init(&w, NULL, NULL, &l, 50, 0);
+-	ASSERT_TRUE(start_pi_thread(&w));
++	ASSERT_TRUE(start_pi_thread(&w, "w"));
+ 	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(50)), PRIO_FIFO(50));
+ 	ASSERT_EQ(set_fifo(w.tid, 70), 0);
+ 	EXPECT_EQ(task_prio(o.tid), PRIO_FIFO(70));
+ 	ASSERT_EQ(set_fifo(w.tid, 30), 0);
+ 	EXPECT_EQ(task_prio(o.tid), PRIO_FIFO(30));
+ 	ASSERT_EQ(set_fifo(w.tid, 0), 0);
+-	EXPECT_EQ(task_prio(o.tid), PRIO_OTHER);
++	EXPECT_EQ(task_prio(o.tid), prio_other);
+ 	release_all();
+ 	EXPECT_EQ(join(&o), 0);
+ 	EXPECT_EQ(join(&w), 0);
+@@ -345,11 +366,18 @@
+  * A waiter changes priority while it is not the top waiter of its lock.
+  * When it becomes the top waiter, it must be sorted by its new priority.
+  *
+- * The owner is a SCHED_OTHER thread that holds L1 and L2. On L1, W1
+- * (SCHED_FIFO 80, with a timeout) is the top waiter. W2 (SCHED_FIFO 70)
+- * waits behind it. On L2, W3 (SCHED_FIFO 50) waits. The main thread sets
+- * W2 to SCHED_FIFO 10. When W1 times out, W2 is the top waiter of L1. The
+- * owner must then run at 50, the priority of W3.
++ * O is a SCHED_OTHER thread. W1 waits with a timeout. A thread points to
++ * the lock it waits on, and a lock points to its owner:
++ *
++ *   W1 (FIFO 80) -> L1 -> O
++ *                   ^     ^
++ *   W2 (FIFO 70) ---+     |
++ *   W3 (FIFO 50) -> L2 ---+
++ *
++ * The main thread sets W2 to SCHED_FIFO 10. When W1 times out, W2 is the
++ * top waiter of L1. The owner must then run at 50, the priority of W3.
++ * Sorted by its old priority 70, W2 would come ahead of W3, and the owner
++ * would run at 10.
+  */
+ TEST(promoted_waiter)
+ {
+@@ -360,13 +388,13 @@
+ 		SKIP(return, "SCHED_FIFO not permitted: %s", strerror(errno));
+ 	release_word = 0;
+ 	pi_thread_init(&o, &l1, &l2, NULL, 0, 0);
+-	ASSERT_TRUE(start_pi_thread(&o));
++	ASSERT_TRUE(start_pi_thread(&o, "o"));
+ 	pi_thread_init(&w3, NULL, NULL, &l2, 50, 0);
+-	ASSERT_TRUE(start_pi_thread(&w3));
++	ASSERT_TRUE(start_pi_thread(&w3, "w3"));
+ 	pi_thread_init(&w1, NULL, NULL, &l1, 80, NSEC_PER_SEC);
+-	ASSERT_TRUE(start_pi_thread(&w1));
++	ASSERT_TRUE(start_pi_thread(&w1, "w1"));
+ 	pi_thread_init(&w2, NULL, NULL, &l1, 70, 0);
+-	ASSERT_TRUE(start_pi_thread(&w2));
++	ASSERT_TRUE(start_pi_thread(&w2, "w2"));
+ 	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(80)), PRIO_FIFO(80));
+ 	ASSERT_EQ(set_fifo(w2.tid, 10), 0);
+ 	EXPECT_EQ(task_prio(o.tid), PRIO_FIFO(80));
+@@ -381,6 +409,107 @@
+ }
+ 
+ /*
++ * A chain walk must go on past an owner whose top waiter changes to a
++ * waiter on another lock that the owner holds.
++ *
++ * O and M are SCHED_OTHER threads. A thread points to the lock it waits
++ * on, and a lock points to its owner:
++ *
++ *   W (FIFO 50) -> L3 -> M -> L2 -> O
++ *                        ^
++ *                        |
++ *   Z (FIFO 20) -> L1 ---+
++ *
++ * W is the top waiter of M, so M and O run at 50. The main thread sets W
++ * to SCHED_OTHER. Z is then the top waiter of M, and M runs at 20. The
++ * chain walk of sched_setscheduler() must go on to O, which must then run
++ * at 20 too.
++ */
++TEST(top_waiter_moves)
++{
++	futex_t l1 = FUTEX_INITIALIZER, l2 = FUTEX_INITIALIZER;
++	futex_t l3 = FUTEX_INITIALIZER;
++	struct pi_thread o, m, w, z;
++
++	if (!can_fifo())
++		SKIP(return, "SCHED_FIFO not permitted: %s", strerror(errno));
++	release_word = 0;
++	pi_thread_init(&o, &l2, NULL, NULL, 0, 0);
++	ASSERT_TRUE(start_pi_thread(&o, "o"));
++	pi_thread_init(&m, &l1, &l3, &l2, 0, 0);
++	ASSERT_TRUE(start_pi_thread(&m, "m"));
++	pi_thread_init(&w, NULL, NULL, &l3, 50, 0);
++	ASSERT_TRUE(start_pi_thread(&w, "w"));
++	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(50)), PRIO_FIFO(50));
++	pi_thread_init(&z, NULL, NULL, &l1, 20, 0);
++	ASSERT_TRUE(start_pi_thread(&z, "z"));
++	ASSERT_EQ(set_fifo(w.tid, 0), 0);
++	EXPECT_EQ(wait_prio(m.tid, PRIO_FIFO(20)), PRIO_FIFO(20));
++	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(20)), PRIO_FIFO(20))
++		TH_LOG("the chain walk stopped at M");
++	release_all();
++	EXPECT_EQ(join(&o), 0);
++	EXPECT_EQ(join(&m), 0);
++	EXPECT_EQ(m.ret, 0);
++	EXPECT_EQ(join(&w), 0);
++	EXPECT_EQ(join(&z), 0);
++}
++
++/*
++ * The same with a timeout, one owner further up the chain.
++ *
++ * M, O and P are SCHED_OTHER threads. W waits with a timeout:
++ *
++ *   W (FIFO 50) -> L1 -> M -> L2 -> O -> L4 -> P
++ *                                   ^
++ *                                   |
++ *              Y (FIFO 30) -> L3 ---+
++ *
++ * M, O and P run at 50. When W times out, remove_waiter() lowers M to
++ * its own priority, then walks the chain from M. Y is then the top
++ * waiter of O, and O runs at 30. The walk must go on to P, which must
++ * then run at 30 too. The chain needs three owners. The walk starts
++ * after M is lowered, so O is the first owner where it can stop too
++ * early.
++ */
++TEST(top_waiter_moves_timeout)
++{
++	futex_t l1 = FUTEX_INITIALIZER, l2 = FUTEX_INITIALIZER;
++	futex_t l3 = FUTEX_INITIALIZER, l4 = FUTEX_INITIALIZER;
++	struct pi_thread p, o, m, y, w;
++
++	if (!can_fifo())
++		SKIP(return, "SCHED_FIFO not permitted: %s", strerror(errno));
++	release_word = 0;
++	pi_thread_init(&p, &l4, NULL, NULL, 0, 0);
++	ASSERT_TRUE(start_pi_thread(&p, "p"));
++	pi_thread_init(&o, &l2, &l3, &l4, 0, 0);
++	ASSERT_TRUE(start_pi_thread(&o, "o"));
++	pi_thread_init(&m, &l1, NULL, &l2, 0, 0);
++	ASSERT_TRUE(start_pi_thread(&m, "m"));
++	pi_thread_init(&y, NULL, NULL, &l3, 30, 0);
++	ASSERT_TRUE(start_pi_thread(&y, "y"));
++	EXPECT_EQ(wait_prio(p.tid, PRIO_FIFO(30)), PRIO_FIFO(30));
++	pi_thread_init(&w, NULL, NULL, &l1, 50, NSEC_PER_SEC);
++	ASSERT_TRUE(start_pi_thread(&w, "w"));
++	EXPECT_EQ(wait_prio(p.tid, PRIO_FIFO(50)), PRIO_FIFO(50));
++	EXPECT_EQ(join(&w), 0);
++	EXPECT_EQ(w.ret, ETIMEDOUT);
++	EXPECT_EQ(wait_prio(m.tid, prio_other), prio_other);
++	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(30)), PRIO_FIFO(30));
++	EXPECT_EQ(wait_prio(p.tid, PRIO_FIFO(30)), PRIO_FIFO(30))
++		TH_LOG("the chain walk stopped at O");
++	release_all();
++	EXPECT_EQ(join(&p), 0);
++	EXPECT_EQ(join(&o), 0);
++	EXPECT_EQ(o.ret, 0);
++	EXPECT_EQ(join(&m), 0);
++	EXPECT_EQ(m.ret, 0);
++	EXPECT_EQ(join(&y), 0);
++	EXPECT_EQ(y.ret, 0);
++}
++
++/*
+  * The signal handler of W reads the stat file of T1. It only calls open(),
+  * read() and close(), which are async-signal-safe.
+  */
+@@ -392,15 +521,19 @@
+ 	int fd = open(chain_path, O_RDONLY);
+ 	ssize_t n = fd < 0 ? 0 : read(fd, chain_buf, sizeof(chain_buf) - 1);
+ 
++	(void)sig;
+ 	if (fd >= 0)
+ 		close(fd);
+ 	atomic_store_explicit(&chain_read, n > 0 ? n : 0, memory_order_release);
+ }
+ 
+ /*
+- * A chain of owners. T1 and T2 are SCHED_OTHER threads. T1 holds L1. T2
+- * holds L2 and blocks on L1. W (SCHED_FIFO 60) blocks on L2. While W
+- * waits, T1 and T2 run at 60.
++ * A chain of owners. T1 and T2 are SCHED_OTHER threads. A thread points
++ * to the lock it waits on, and a lock points to its owner:
++ *
++ *   W (FIFO 60) -> L2 -> T2 -> L1 -> T1
++ *
++ * While W waits, T1 and T2 run at 60.
+  *
+  * With @timeout, W times out, and T1 and T2 go back to SCHED_OTHER.
+  * Without it, the main thread sets T2 to SCHED_FIFO 70 and back, and T1
+@@ -415,18 +548,18 @@
+ 
+ 	release_word = 0;
+ 	pi_thread_init(&t1, &l1, NULL, NULL, 0, 0);
+-	ASSERT_TRUE(start_pi_thread(&t1));
++	ASSERT_TRUE(start_pi_thread(&t1, "t1"));
+ 	pi_thread_init(&t2, &l2, NULL, &l1, 0, 0);
+-	ASSERT_TRUE(start_pi_thread(&t2));
++	ASSERT_TRUE(start_pi_thread(&t2, "t2"));
+ 	pi_thread_init(&w, NULL, NULL, &l2, 60, timeout ? NSEC_PER_SEC : 0);
+-	ASSERT_TRUE(start_pi_thread(&w));
++	ASSERT_TRUE(start_pi_thread(&w, "w"));
+ 	EXPECT_EQ(wait_prio(t1.tid, PRIO_FIFO(60)), PRIO_FIFO(60));
+ 	EXPECT_EQ(task_prio(t2.tid), PRIO_FIFO(60));
+ 	if (timeout) {
+ 		EXPECT_EQ(join(&w), 0);
+ 		EXPECT_EQ(w.ret, ETIMEDOUT);
+-		EXPECT_EQ(wait_prio(t1.tid, PRIO_OTHER), PRIO_OTHER);
+-		EXPECT_EQ(task_prio(t2.tid), PRIO_OTHER);
++		EXPECT_EQ(wait_prio(t1.tid, prio_other), prio_other);
++		EXPECT_EQ(task_prio(t2.tid), prio_other);
+ 	} else {
+ 		/* T2 above the priority of W, then below it again. */
+ 		ASSERT_EQ(set_fifo(t2.tid, 70), 0);
+@@ -446,7 +579,7 @@
+ 			usleep(1000);
+ 		ASSERT_GE(n, 0) TH_LOG("the signal was not handled within 2s");
+ 		chain_buf[n] = '\0';
+-		EXPECT_EQ(stat_field(chain_buf, 18, NULL), PRIO_OTHER);
++		EXPECT_EQ(stat_field(chain_buf, 18, NULL), prio_other);
+ 		EXPECT_EQ(wait_prio(t1.tid, PRIO_FIFO(60)), PRIO_FIFO(60));
+ 		release_all();
+ 		EXPECT_EQ(join(&w), 0);
+@@ -483,7 +616,7 @@
+ 	release_word = 0;
+ 	pi_thread_init(&a, &l1, NULL, &l2, 0, 2 * NSEC_PER_SEC);
+ 	ASSERT_EQ(futex_lock_pi(&l2, NULL, 0, FUTEX_PRIVATE_FLAG), 0);
+-	ASSERT_TRUE(start_pi_thread(&a));
++	ASSERT_TRUE(start_pi_thread(&a, "a"));
+ 	ts = abs_timeout(NSEC_PER_SEC);
+ 	ret = futex_lock_pi(&l1, &ts, 0, FUTEX_PRIVATE_FLAG) ? errno : 0;
+ 	if (!ret)
+@@ -525,12 +658,15 @@
+ 	if (len > 0)
+ 		depth = atoi(buf);
+ 	if (depth <= 0 || depth > MAX_DEPTH)
+-		SKIP(return, "max_lock_depth %s not in 1 to %d", buf, MAX_DEPTH);
++		SKIP(return, "max_lock_depth %d not in 1 to %d", depth, MAX_DEPTH);
+ 	release_word = 0;
+ 	for (i = 0; i < depth + 2; i++) {
++		char name[16];
++
+ 		depth_l[i] = FUTEX_INITIALIZER;
+ 		pi_thread_init(&depth_t[i], &depth_l[i], NULL, i ? &depth_l[i - 1] : NULL, 0, 0);
+-		if (!start_pi_thread(&depth_t[i]))
++		snprintf(name, sizeof(name), "depth_t%d", i);
++		if (!start_pi_thread(&depth_t[i], name))
+ 			break;
+ 	}
+ 	blocked = n = i;
+@@ -596,8 +732,8 @@
+ }
+ 
+ /*
+- * Store in @cpu @n CPUs this thread may run on. Return false if there are
+- * fewer.
++ * Store in @cpu the first @n CPUs this thread may run on. Return false if
++ * it may run on fewer.
+  */
+ static bool pick_cpus(int *cpu, int n)
+ {
+@@ -630,6 +766,7 @@
+ 		ksft_print_msg("pthread_create: %s\n", strerror(err));
+ 		return false;
+ 	}
++	pthread_setname_np(*o, "o");
+ 	while (!atomic_load_explicit(&owner_holds, memory_order_acquire) &&
+ 	       !atomic_load_explicit(&owner_err, memory_order_acquire) && now_ns() < end)
+ 		usleep(100);
+@@ -659,9 +796,10 @@
+ 
+ /*
+  * 20 waits with a 1ms timeout behind a running owner. On average, a wait
+- * must end at most 5ms late. A kernel that stops the spin on the wakeup
+- * is tens of microseconds late. A kernel that keeps spinning is late
+- * until something else needs one of the two CPUs.
++ * must end at most 5ms late. The average lets one wait be late in a
++ * loaded VM. A kernel that keeps spinning ends each wait only when
++ * something else needs one of the two CPUs. In testing, a kernel that
++ * stops the spin on the wakeup is tens of microseconds late.
+  */
+ TEST(timeout_owner_running)
+ {
+@@ -688,12 +826,19 @@
+ 	EXPECT_LT(late / 20, 5 * NSEC_PER_MSEC);
+ }
+ 
+-static _Atomic uint64_t handled_ns;
+-static atomic_int waiter_tid, waiter_ret;
++/*
++ * The signal handler stores the time in handled_ns, then sets handled.
++ * handled_ns is not atomic: a 64-bit atomic could take a lock on a 32-bit
++ * CPU, and a lock is not safe in a signal handler.
++ */
++static uint64_t handled_ns;
++static atomic_int handled, waiter_tid, waiter_ret;
+ 
+ static void running_handler(int sig)
+ {
+-	atomic_store(&handled_ns, now_ns());
++	(void)sig;
++	handled_ns = now_ns();
++	atomic_store_explicit(&handled, 1, memory_order_release);
+ }
+ 
+ static void *running_waiter(void *arg)
+@@ -711,7 +856,9 @@
+ 
+ /*
+  * Wait up to 2s for the waiter to block on running_lock. The futex word
+- * must show waiters, and the state of the waiter must be S.
++ * must show waiters, and the state of the waiter must be S. The waiter
++ * sets that state before it spins on the owner, so it shows S while it
++ * spins too.
+  */
+ static bool waiter_blocked(void)
+ {
+@@ -733,7 +880,8 @@
+  * 10 signals to a waiter behind a running owner. Each one is sent from a
+  * third CPU, once the waiter is blocked on the lock. On average, a signal
+  * must be handled within 5ms, as for the timeouts above. A signal not
+- * handled within 2s counts as 2s.
++ * handled within 2s counts as 2s and ends the loop. Otherwise its handler
++ * could run late and be counted for the next signal.
+  */
+ TEST(signal_owner_running)
+ {
+@@ -755,19 +903,25 @@
+ 		stop_running_owner(o);
+ 		ASSERT_EQ(err, 0) TH_LOG("pthread_create: %s", strerror(err));
+ 	}
++	pthread_setname_np(w, "w");
+ 	for (i = 0; i < 10; i++) {
+ 		if (!waiter_blocked()) {
+ 			blocked = false;
+ 			break;
+ 		}
+-		atomic_store(&handled_ns, 0);
++		atomic_store(&handled, 0);
+ 		t = now_ns();
+ 		EXPECT_EQ(pthread_kill(w, SIGUSR1), 0);
+ 		end = t + 2 * NSEC_PER_SEC;
+-		while (!atomic_load(&handled_ns) && now_ns() < end)
++		while (!atomic_load_explicit(&handled, memory_order_acquire) &&
++		       now_ns() < end)
+ 			usleep(50);
+-		total += (atomic_load(&handled_ns) ? atomic_load(&handled_ns) : end) - t;
+ 		n++;
++		if (!atomic_load_explicit(&handled, memory_order_acquire)) {
++			total += end - t;
++			break;
++		}
++		total += handled_ns - t;
+ 	}
+ 	EXPECT_EQ(stop_running_owner(o), 0);
+ 	EXPECT_EQ(pthread_join(w, NULL), 0);

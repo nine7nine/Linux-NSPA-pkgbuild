@@ -1,0 +1,161 @@
+From: jordan Johnston <johnstonljordan@gmail.com>
+Date: Sat, 19 Dec 2026 02:00:00 -0500
+Subject: [PATCH] pwlocks: clarify mode selection, callback context and drain ordering
+
+Document numeric boot parameters, RT IRQ semantics, CPU pinning and
+failed trylocks. Describe inline callback context and hotplug/lifetime
+requirements. Correct stale SLUB and folio worker-only comments.
+No locking behavior or new subsystem conversion is introduced.
+
+Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
+---
+diff --git a/Documentation/locking/pwlocks.rst b/Documentation/locking/pwlocks.rst
+--- a/Documentation/locking/pwlocks.rst
++++ b/Documentation/locking/pwlocks.rst
+@@ -1,8 +1,8 @@
+ .. SPDX-License-Identifier: GPL-2.0
+ 
+-=========
++======================
+ PW (Per-CPU Work) locks
+-=========
++======================
+ 
+ Some places in the kernel implement a parallel programming strategy
+ consisting on local_locks() for most of the work, and some rare remote
+@@ -24,8 +24,9 @@
+ The lock is locked with pw_lock (takes a lock and cpu as a parameter).
+ The lock is unlocked with pw_unlock (takes a lock and cpu as a parameter).
+ 
+-The pw_lock_irqsave function disables interrupts and saves current interrupt state,
+-cpu as a parameter.
++The pw_lock_irqsave function takes a CPU parameter and follows the interrupt
++semantics of the selected underlying lock. On PREEMPT_RT, spin_lock_irqsave
++does not disable hard interrupts.
+ 
+ For trylock variant, there is the pw_trylock_t type, initialized with
+ pw_trylock_init. Then the corresponding pw_trylock and pw_trylock_irqsave.
+@@ -38,7 +39,7 @@
+ 
+ The behaviour of the PW lock functions is as follows:
+ 
+-* !CONFIG_PWLOCKS (or CONFIG_PWLOCKS and pwlocks=off kernel boot parameter):
++* !CONFIG_PWLOCKS (or CONFIG_PWLOCKS and pwlocks=0 kernel boot parameter):
+         - pw_lock:			local_lock
+         - pw_lock_irqsave:		local_lock_irqsave
+         - pw_trylock:			local_trylock
+@@ -50,7 +51,7 @@
+         - pw_queue_on:         		queue_work_on
+         - pw_flush:	            	flush_work
+ 
+-* CONFIG_PWLOCKS (and CONFIG_PWLOCKS_DEFAULT=y or pwlocks=on kernel boot parameter),
++* CONFIG_PWLOCKS (and CONFIG_PWLOCKS_DEFAULT=y or pwlocks=1 kernel boot parameter),
+         - pw_lock:			spin_lock
+         - pw_lock_irqsave:		spin_lock_irqsave
+         - pw_trylock:			spin_trylock
+@@ -62,15 +63,48 @@
+         - pw_queue_on:         		executes work function on caller cpu
+         - pw_flush:            		empty
+ 
+-pw_get_cpu(work_struct), to be called from within per-cpu work function,
+-returns the target cpu.
++pw_get_cpu(work_struct), called from a PW work function, returns the recorded
++target CPU with CONFIG_PWLOCKS. Callbacks must use that CPU to select the data;
++the caller CPU may differ when work runs inline. Without CONFIG_PWLOCKS, the
++callback executes as bound work and pw_get_cpu() returns its current CPU.
+ 
+ On the locking functions above, there are the local locking functions
+ (pw_lock_local, pw_trylock_local and pw_unlock_local) that must only
+ be used to access per-CPU data from the CPU that owns that data,
+-and never remotely. They disable preemption/migration and don't require
+-a cpu parameter, making them a replacement for local_lock functions that
+-does not introduce overhead.
++and never remotely. In the spinlock mode they disable preemption on non-RT
++or migration on RT before selecting this_cpu_ptr(), and release that pin
++after unlocking. They do not require a CPU parameter. Failed local trylocks
++also release the pin. Taking a lock still has a cost and may cause contention.
+ 
+ These should only be used when accessing per-CPU data of the local CPU.
+ 
++Execution and lifetime requirements
++----------------------------------
++
++The mode is fixed during early boot, before the first PW lock is initialized.
++The command-line parameter accepts numeric values: use pwlocks=0 or pwlocks=1.
++If no value is supplied, kernel-noise isolation may enable the spinlock mode.
++Changing the mode after initializing the union's lock member is not supported.
++
++In spinlock mode pw_queue_on() executes the callback synchronously in the
++caller's context; it does not provide a workqueue thread, a CPU pin or an
++interrupt-to-task-context transition. pw_flush() then has no remaining work
++to wait for. The caller must already provide the context, serialization and
++CPU-hotplug protection required by the callback. In local-lock mode normal
++queue_work_on()/flush_work() rules apply. A conversion must satisfy both modes.
++
++Use local operations only for current-CPU data and explicit CPU operations
++for remote data. A remote lock does not move execution to the data's CPU.
++On PREEMPT_RT, PW trylocks reject hardirq and NMI context, preserving the
++local_trylock() restrictions. Failed trylocks do not permit an unlock or
++consumption of the saved interrupt flags.
++
++Ordering around the lock can matter as much as data protection. For example,
++SLUB must publish a full RCU sheaf's callback or deferred work before releasing
++its PW lock, and drain deferred work before the RCU barrier. Moving that
++publication after unlocking could make a racing barrier miss the sheaf.
++
++Direct drains remove remote worker scheduling but put the work on the caller
++and may contend with the target CPU. Measure both caller latency and target
++CPU noise when extending this interface.
++
+diff --git a/mm/slub.c b/mm/slub.c
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -3050,8 +3050,8 @@
+ }
+ 
+ /*
+- * Caller needs to make sure migration is disabled in order to fully flush
+- * single cpu's sheaves
++ * The caller serializes flushes and protects the target CPU against hotplug.
++ * With PW locks the target's sheaves may be flushed from another CPU.
+  *
+  * must not be called from an irq
+  *
+@@ -4072,7 +4072,7 @@
+ /*
+  * Flush percpu sheaves
+  *
+- * Called from CPU work handler with migration disabled.
++ * Called as bound work or synchronously by a PW drain for the recorded CPU.
+  */
+ static void flush_cpu_sheaves(struct work_struct *w)
+ {
+@@ -4180,8 +4180,9 @@
+ 		/*
+ 		 * we don't check if rcu_free sheaf exists - racing
+ 		 * __kfree_rcu_sheaf() might have just removed it.
+-		 * by executing flush_rcu_sheaf() on the cpu we make
+-		 * sure the __kfree_rcu_sheaf() finished its call_rcu()
++		 * The sheaf lock orders against __kfree_rcu_sheaf(), which
++		 * publishes call_rcu() or deferred work before unlocking.
++		 * deferred_work_barrier() precedes this flush.
+ 		 */
+ 
+ 		INIT_PW(&sfw->pw, flush_rcu_sheaf, cpu);
+diff --git a/mm/folio.c b/mm/folio.c
+--- a/mm/folio.c
++++ b/mm/folio.c
+@@ -768,10 +768,9 @@
+ }
+ 
+ /*
+- * It's called from per-cpu workqueue context in SMP case so
+- * lru_add_drain_cpu and invalidate_bh_lrus_cpu should run on
+- * the same cpu. It shouldn't be a problem in !SMP case since
+- * the core is only one and the locks will disable preemption.
++ * Drain the recorded CPU's folio/mlock batches under their PW locks.
++ * PW mode can run this on the requesting CPU. Buffer-head draining stays
++ * separate because it still requires execution on the owning CPU.
+  */
+ static void lru_add_mm_drain(int cpu)
+ {

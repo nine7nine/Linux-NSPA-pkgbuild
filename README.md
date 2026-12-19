@@ -8,7 +8,7 @@ This repo contains customized PREEMPT_RT kernel packages that have additional
 patchwork and out-of-tree features added. Patchwork taken from CachyOS, Intel,
 Google, KernelToast, Mainline/Upstream and various other sources.
 
-Current package: Linux-7.3.9-rt2-1-nspa.
+Current package: Linux-7.3.9-rt2-2-nspa.
 
 ### Features/Patchwork:
 
@@ -17,6 +17,8 @@ Current package: Linux-7.3.9-rt2-1-nspa.
 * Locking backports, hacks && modifications
 * PW locks and per-CPU queued flush work for swap, SLUB and memcg
 * RT-mutex priority-inheritance fixes and tests
+* Bounded stack buffers for small futex waits and VFS xattr requests
+* Userfaultfd/mprotect page-table allocation-error fixes
 * RT push-IPI accounting and preemptible kernel TLB waits
 * GCC 16 LTO support with strict objtool and section checks
 * Multigenerational LRU and memory-management correctness fixes

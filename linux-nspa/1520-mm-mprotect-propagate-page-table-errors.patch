@@ -1,0 +1,76 @@
+From: "Lorenzo Stoakes (ARM)" <ljs@kernel.org>
+Date: Thu, 17 Dec 2026 18:14:15 +0000
+Subject: [PATCH v2 2/4] mm/mprotect: do not add error to page count on page table alloc failure
+Message-ID: <20261217-sashiko-bug-fixups-v2-2-87011d1a841f@kernel.org>
+
+Since commit d1751118c886 ("mm/uffd: detect pgtable allocation failures"),
+change_pmd_range(), change_pud_range() and change_p4d_range() can return
+-ENOMEM if a page table allocation fails when populating uffd-wp markers.
+
+However their callers add the returned value to the running page count and
+continue the walk.
+
+This means that the error is either reported to userspace as a bogus error
+code or, if enough pages were otherwise updated for the sum to be
+non-negative, not reported at all, leaving part of the range without
+uffd-wp markers on apparent success.
+
+Fix this by checking for an error at each level and propagating it.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Fixes: d1751118c886 ("mm/uffd: detect pgtable allocation failures")
+Tested-by: Gregory Price (Meta) <gourry@gourry.net>
+Reviewed-by: Gregory Price (Meta) <gourry@gourry.net>
+Signed-off-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Link: https://lore.kernel.org/all/20261217-sashiko-bug-fixups-v2-2-87011d1a841f@kernel.org/
+Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
+---
+diff --git a/mm/mprotect.c b/mm/mprotect.c
+--- a/mm/mprotect.c
++++ b/mm/mprotect.c
+@@ -620,8 +620,13 @@
+ 			}
+ 		}
+ 
+-		pages += change_pmd_range(tlb, vma, pudp, addr, next, newprot,
+-					  cp_flags);
++		ret = change_pmd_range(tlb, vma, pudp, addr, next, newprot,
++				cp_flags);
++		if (ret < 0) {
++			pages = ret;
++			break;
++		}
++		pages += ret;
+ 	} while (pudp++, addr = next, addr != end);
+ 
+ 	if (range.start)
+@@ -646,8 +651,11 @@
+ 			return ret;
+ 		if (p4d_none_or_clear_bad(p4d))
+ 			continue;
+-		pages += change_pud_range(tlb, vma, p4d, addr, next, newprot,
+-					  cp_flags);
++		ret = change_pud_range(tlb, vma, p4d, addr, next, newprot,
++				cp_flags);
++		if (ret < 0)
++			return ret;
++		pages += ret;
+ 	} while (p4d++, addr = next, addr != end);
+ 
+ 	return pages;
+@@ -674,8 +682,13 @@
+ 		}
+ 		if (pgd_none_or_clear_bad(pgd))
+ 			continue;
+-		pages += change_p4d_range(tlb, vma, pgd, addr, next, newprot,
+-					  cp_flags);
++		ret = change_p4d_range(tlb, vma, pgd, addr, next, newprot,
++				cp_flags);
++		if (ret < 0) {
++			pages = ret;
++			break;
++		}
++		pages += ret;
+ 	} while (pgd++, addr = next, addr != end);
+ 
+ 	tlb_end_vma(tlb, vma);

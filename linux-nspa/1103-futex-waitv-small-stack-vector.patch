@@ -1,0 +1,240 @@
+From: jordan Johnston <johnstonljordan@gmail.com>
+Date: Sat, 19 Dec 2026 02:00:00 -0500
+Subject: [PATCH] futex: use a bounded stack vector for small synchronous waits
+
+Avoid the temporary vector allocation for one- and two-entry futex_waitv
+calls. Keep the vector zeroed and retain heap allocation for larger waits.
+The synchronous wait path removes all queued waiters before returning.
+
+Exercise both sides of the threshold, private/shared keys, parse faults,
+timeouts, signals and concurrent wakeups in a standalone selftest.
+
+Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
+---
+diff --git a/kernel/futex/syscalls.c b/kernel/futex/syscalls.c
+--- a/kernel/futex/syscalls.c
++++ b/kernel/futex/syscalls.c
+@@ -323,6 +323,7 @@
+ 		struct __kernel_timespec __user *, timeout, clockid_t, clockid)
+ {
+ 	struct hrtimer_sleeper to;
++	struct futex_vector futexv_stack[2] = {};
+ 	struct futex_vector *futexv;
+ 	int ret;
+ 
+@@ -336,7 +337,11 @@
+ 	if (timeout && (ret = futex2_setup_timeout(timeout, clockid, &to)))
+ 		return ret;
+ 
+-	futexv = kzalloc_objs(*futexv, nr_futexes);
++	/* Small synchronous waits fit on the stack; larger waits use the heap. */
++	if (nr_futexes <= ARRAY_SIZE(futexv_stack))
++		futexv = futexv_stack;
++	else
++		futexv = kzalloc_objs(*futexv, nr_futexes);
+ 	if (!futexv) {
+ 		ret = -ENOMEM;
+ 		goto destroy_timer;
+@@ -347,7 +352,8 @@
+ 	if (!ret)
+ 		ret = futex_wait_multiple(futexv, nr_futexes, timeout ? &to : NULL);
+ 
+-	kfree(futexv);
++	if (futexv != futexv_stack)
++		kfree(futexv);
+ 
+ destroy_timer:
+ 	if (timeout)
+diff --git a/tools/testing/selftests/futex/functional/Makefile b/tools/testing/selftests/futex/functional/Makefile
+--- a/tools/testing/selftests/futex/functional/Makefile
++++ b/tools/testing/selftests/futex/functional/Makefile
+@@ -26,6 +26,7 @@
+ 	futex_priv_hash \
+ 	futex_numa_mpol \
+ 	futex_waitv \
++	futex_waitv_buffer_test \
+ 	futex_numa \
+ 	robust_list \
+ 	futex_lock_pi_exiting \
+diff --git a/tools/testing/selftests/futex/functional/run.sh b/tools/testing/selftests/futex/functional/run.sh
+--- a/tools/testing/selftests/futex/functional/run.sh
++++ b/tools/testing/selftests/futex/functional/run.sh
+@@ -45,6 +45,7 @@
+ 
+ echo
+ ./futex_waitv
++./futex_waitv_buffer_test
+ 
+ echo
+ ./futex_priv_hash
+diff --git a/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c b/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c
+--- /dev/null
++++ b/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c
+@@ -0,0 +1,167 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#define _GNU_SOURCE
++#include <errno.h>
++#include <linux/futex.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/syscall.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "../../kselftest.h"
++
++static int checks, failures;
++#define CHECK(expr)                                                      \
++	do {                                                             \
++		checks++;                                                \
++		if (!(expr)) {                                           \
++			fprintf(stderr, "FAIL line %d: %s (errno=%d)\n", \
++				__LINE__, #expr, errno);                 \
++			failures++;                                      \
++		}                                                        \
++	} while (0)
++
++struct wake_arg {
++	uint32_t *word;
++	atomic_int done;
++	int signal;
++	int private;
++	pthread_t target;
++};
++static void handler(int sig)
++{
++	(void)sig;
++}
++static struct timespec deadline(int clockid, long ms)
++{
++	struct timespec to;
++
++	clock_gettime(clockid, &to);
++	to.tv_nsec += ms * 1000000;
++	to.tv_sec += to.tv_nsec / 1000000000;
++	to.tv_nsec %= 1000000000;
++	return to;
++}
++static void *waker(void *ptr)
++{
++	struct wake_arg *arg = ptr;
++	struct timespec pause = { .tv_nsec = 1000000 };
++
++	for (int i = 0; i < 2000 && !atomic_load(&arg->done); i++) {
++		if (arg->signal)
++			pthread_kill(arg->target, SIGUSR1);
++		else if (syscall(SYS_futex, arg->word,
++				 FUTEX_WAKE | arg->private, 1, NULL, NULL,
++				 0) > 0)
++			break;
++		nanosleep(&pause, NULL);
++	}
++	return NULL;
++}
++static long waitv(struct futex_waitv *v, unsigned int nr, struct timespec *to,
++		  int clockid)
++{
++	return syscall(SYS_futex_waitv, v, nr, 0, to, clockid);
++}
++
++int main(void)
++{
++	static const unsigned int counts[] = { 1, 2, 3, FUTEX_WAITV_MAX };
++	struct futex_waitv v[FUTEX_WAITV_MAX];
++	uint32_t words[FUTEX_WAITV_MAX] = {};
++	struct sigaction sa = { .sa_handler = handler };
++	long pagesize = sysconf(_SC_PAGESIZE);
++	void *bad = mmap(NULL, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
++			 -1, 0);
++
++	if (bad == MAP_FAILED)
++		return 1;
++	sigemptyset(&sa.sa_mask);
++	CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
++	for (unsigned int mode = 0; mode < 2; mode++)
++		for (unsigned int c = 0; c < ARRAY_SIZE(counts); c++) {
++			unsigned int nr = counts[c];
++			int private = mode ? 0 : FUTEX_PRIVATE_FLAG;
++			struct timespec to;
++			long ret;
++
++			memset(v, 0, sizeof(v));
++			for (unsigned int i = 0; i < nr; i++) {
++				v[i].uaddr = (uintptr_t)&words[i];
++				v[i].flags = FUTEX_32 | private;
++			}
++			v[nr - 1].val = 1;
++			errno = 0;
++			ret = waitv(v, nr, NULL, CLOCK_MONOTONIC);
++			if (ret == -1 && errno == ENOSYS) {
++				puts("SKIP: futex_waitv unavailable");
++				return 4;
++			}
++			CHECK(ret == -1 && errno == EAGAIN);
++			v[nr - 1].val = 0;
++			v[nr - 1].__reserved = 1;
++			errno = 0;
++			CHECK(waitv(v, nr, NULL, CLOCK_MONOTONIC) == -1 &&
++			      errno == EINVAL);
++			v[nr - 1].__reserved = 0;
++			v[nr - 1].uaddr = (uintptr_t)bad;
++			errno = 0;
++			CHECK(waitv(v, nr, NULL, CLOCK_MONOTONIC) == -1 &&
++			      errno == EFAULT);
++			v[nr - 1].uaddr = (uintptr_t)&words[nr - 1];
++			for (unsigned int clk = 0; clk < 2; clk++) {
++				int clockid = clk ? CLOCK_REALTIME :
++						    CLOCK_MONOTONIC;
++				to = deadline(clockid, 2);
++				errno = 0;
++				CHECK(waitv(v, nr, &to, clockid) == -1 &&
++				      errno == ETIMEDOUT);
++			}
++			for (unsigned int sig = 0; sig < 2; sig++) {
++				pthread_t thread;
++				struct wake_arg arg = {
++					.word = &words[nr - 1],
++					.signal = sig,
++					.private = private,
++					.target = pthread_self()
++				};
++				int err = pthread_create(&thread, NULL, waker,
++							 &arg);
++				CHECK(err == 0);
++				if (err)
++					continue;
++				to = deadline(CLOCK_MONOTONIC, 2000);
++				errno = 0;
++				ret = waitv(v, nr, &to, CLOCK_MONOTONIC);
++				int saved = errno;
++
++				atomic_store(&arg.done, 1);
++				CHECK(pthread_join(thread, NULL) == 0);
++				if (sig)
++					CHECK(ret == -1 && saved == EINTR);
++				else
++					CHECK(ret == nr - 1);
++			}
++			/* The next call must not find a waiter left on a previous stack. */
++			for (unsigned int i = 0; i < nr; i++)
++				CHECK(syscall(SYS_futex, &words[i],
++					      FUTEX_WAKE | private, 1, NULL,
++					      NULL, 0) == 0);
++		}
++	errno = 0;
++	CHECK(waitv(v, 0, NULL, CLOCK_MONOTONIC) == -1 && errno == EINVAL);
++	errno = 0;
++	CHECK(waitv(v, FUTEX_WAITV_MAX + 1, NULL, CLOCK_MONOTONIC) == -1 &&
++	      errno == EINVAL);
++	errno = 0;
++	CHECK(waitv(bad, 2, NULL, CLOCK_MONOTONIC) == -1 && errno == EFAULT);
++	munmap(bad, pagesize);
++	printf("futex_waitv buffer checks: %d; failures: %d\n", checks,
++	       failures);
++	return failures ? 1 : 0;
++}

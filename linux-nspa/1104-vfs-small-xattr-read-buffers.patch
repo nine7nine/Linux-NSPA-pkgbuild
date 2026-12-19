@@ -1,0 +1,264 @@
+From: jordan Johnston <johnstonljordan@gmail.com>
+Date: Sat, 19 Dec 2026 02:00:00 -0500
+Subject: [PATCH] xattr: use bounded temporary buffers for small reads and lists
+
+Avoid temporary heap allocations for getxattr and listxattr requests of
+up to 128 bytes. Keep zero-sized queries null and retain the existing
+large-buffer allocation, size caps, callbacks and error handling.
+The get buffer remains zeroed; neither buffer escapes its function.
+
+Add boundary, fault, missing/empty-value and list-buffer regression tests.
+
+Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
+---
+diff --git a/fs/xattr.c b/fs/xattr.c
+--- a/fs/xattr.c
++++ b/fs/xattr.c
+@@ -790,6 +790,7 @@
+ do_getxattr(struct mnt_idmap *idmap, struct dentry *d,
+ 	struct kernel_xattr_ctx *ctx)
+ {
++	char value_onstack[128] __aligned(sizeof(long)) = {};
+ 	ssize_t error;
+ 	char *kname = ctx->kname->name;
+ 	void *kvalue = NULL;
+@@ -797,7 +798,10 @@
+ 	if (ctx->size) {
+ 		if (ctx->size > XATTR_SIZE_MAX)
+ 			ctx->size = XATTR_SIZE_MAX;
+-		kvalue = kvzalloc(ctx->size, GFP_KERNEL);
++		if (ctx->size <= sizeof(value_onstack))
++			kvalue = value_onstack;
++		else
++			kvalue = kvzalloc(ctx->size, GFP_KERNEL);
+ 		if (!kvalue)
+ 			return -ENOMEM;
+ 	}
+@@ -815,7 +819,8 @@
+ 		error = -E2BIG;
+ 	}
+ 
+-	kvfree(kvalue);
++	if (kvalue != value_onstack)
++		kvfree(kvalue);
+ 	return error;
+ }
+ 
+@@ -927,13 +932,17 @@
+ static ssize_t
+ listxattr(struct dentry *d, char __user *list, size_t size)
+ {
++	char list_onstack[128] __aligned(sizeof(long));
+ 	ssize_t error;
+ 	char *klist = NULL;
+ 
+ 	if (size) {
+ 		if (size > XATTR_LIST_MAX)
+ 			size = XATTR_LIST_MAX;
+-		klist = kvmalloc(size, GFP_KERNEL);
++		if (size <= sizeof(list_onstack))
++			klist = list_onstack;
++		else
++			klist = kvmalloc(size, GFP_KERNEL);
+ 		if (!klist)
+ 			return -ENOMEM;
+ 	}
+@@ -948,7 +957,8 @@
+ 		error = -E2BIG;
+ 	}
+ 
+-	kvfree(klist);
++	if (klist != list_onstack)
++		kvfree(klist);
+ 
+ 	return error;
+ }
+diff --git a/tools/testing/selftests/filesystems/xattr/Makefile b/tools/testing/selftests/filesystems/xattr/Makefile
+--- a/tools/testing/selftests/filesystems/xattr/Makefile
++++ b/tools/testing/selftests/filesystems/xattr/Makefile
+@@ -3,4 +3,6 @@
+ CFLAGS += $(KHDR_INCLUDES)
+ TEST_GEN_PROGS := xattr_socket_test xattr_sockfs_test xattr_socket_types_test
+ 
++TEST_GEN_PROGS += xattr_buffer_test
++
+ include ../../lib.mk
+diff --git a/tools/testing/selftests/filesystems/xattr/xattr_buffer_test.c b/tools/testing/selftests/filesystems/xattr/xattr_buffer_test.c
+--- /dev/null
++++ b/tools/testing/selftests/filesystems/xattr/xattr_buffer_test.c
+@@ -0,0 +1,175 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/xattr.h>
++#include <unistd.h>
++
++#include "../../kselftest.h"
++
++static int checks, failures;
++#define CHECK(expr)                                                      \
++	do {                                                             \
++		checks++;                                                \
++		if (!(expr)) {                                           \
++			fprintf(stderr, "FAIL line %d: %s (errno=%d)\n", \
++				__LINE__, #expr, errno);                 \
++			failures++;                                      \
++		}                                                        \
++	} while (0)
++
++static void check_list(unsigned char *output, size_t size)
++{
++	size_t off = 0;
++
++	while (off < size) {
++		size_t len = strnlen((char *)output + off, size - off);
++
++		CHECK(len < size - off);
++		if (len == size - off)
++			break;
++		off += len + 1;
++	}
++	CHECK(off == size);
++}
++
++int main(int argc, char **argv)
++{
++	static const size_t lengths[] = { 0, 1, 63, 127, 128, 129, 255, 1024 };
++	static const size_t capacities[] = { 0,	  1,   63,   127,  128,
++					     129, 255, 1024, 65537 };
++	char template[4096], path[4096], linkpath[4096], expected[1024];
++	unsigned char *output;
++	char *dir;
++	int fd;
++	size_t i, j, k;
++	long pagesize = sysconf(_SC_PAGESIZE);
++	void *bad = mmap(NULL, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
++			 -1, 0);
++
++	snprintf(template, sizeof(template), "%s/nspa-xattr-XXXXXX",
++		 argc > 1 ? argv[1] : "/tmp");
++	dir = mkdtemp(template);
++	if (!dir || bad == MAP_FAILED) {
++		perror("setup");
++		return 1;
++	}
++	snprintf(path, sizeof(path), "%s/file", dir);
++	snprintf(linkpath, sizeof(linkpath), "%s/link", dir);
++	fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
++	if (fd < 0) {
++		perror("open");
++		return 1;
++	}
++	CHECK(symlink("file", linkpath) == 0);
++	output = malloc(65539);
++	if (!output)
++		return 1;
++	for (i = 0; i < sizeof(expected); i++)
++		expected[i] = (char)(i * 37);
++	for (i = 0; i < ARRAY_SIZE(lengths); i++) {
++		size_t len = lengths[i];
++
++		CHECK(fsetxattr(fd, "user.nspa", expected, len, 0) == 0);
++		for (j = 0; j < ARRAY_SIZE(capacities); j++) {
++			size_t cap = capacities[j];
++
++			for (k = 0; k < 3; k++) {
++				ssize_t ret;
++
++				memset(output, 0xa5, 65539);
++				errno = 0;
++				if (k == 0)
++					ret = getxattr(path, "user.nspa",
++						       output + 1, cap);
++				else if (k == 1)
++					ret = lgetxattr(path, "user.nspa",
++							output + 1, cap);
++				else
++					ret = fgetxattr(fd, "user.nspa",
++							output + 1, cap);
++				if (cap && cap < len)
++					CHECK(ret == -1 && errno == ERANGE);
++				else {
++					CHECK(ret == (ssize_t)len);
++					if (cap && len)
++						CHECK(memcmp(output + 1,
++							     expected,
++							     len) == 0);
++				}
++				CHECK(output[0] == 0xa5 &&
++				      output[cap + 1] == 0xa5);
++			}
++		}
++		CHECK(getxattr(path, "user.nspa", bad, 0) == (ssize_t)len);
++		if (len) {
++			errno = 0;
++			CHECK(getxattr(path, "user.nspa", bad, len) == -1 &&
++			      errno == EFAULT);
++		}
++	}
++	CHECK(fremovexattr(fd, "user.nspa") == 0);
++	errno = 0;
++	CHECK(fgetxattr(fd, "user.nspa", output, 128) == -1 &&
++	      errno == ENODATA);
++	/* A zero-length value is not the same as a missing attribute. */
++	CHECK(fsetxattr(fd, "user.nspa", "", 0, 0) == 0);
++	CHECK(fgetxattr(fd, "user.nspa", bad, 128) == 0);
++	CHECK(fremovexattr(fd, "user.nspa") == 0);
++	for (i = 0; i < 24; i++) {
++		char name[32];
++		ssize_t need;
++
++		snprintf(name, sizeof(name), "user.nspa%02zu", i);
++		CHECK(fsetxattr(fd, name, "v", 1, 0) == 0);
++		need = flistxattr(fd, NULL, 0);
++		CHECK(need > 0 && need < 1024);
++		for (j = 0; j < ARRAY_SIZE(capacities); j++) {
++			size_t cap = capacities[j];
++
++			for (k = 0; k < 3; k++) {
++				ssize_t ret;
++
++				memset(output, 0xa5, 65539);
++				errno = 0;
++				if (k == 0)
++					ret = listxattr(
++						path, (char *)output + 1, cap);
++				else if (k == 1)
++					ret = llistxattr(
++						path, (char *)output + 1, cap);
++				else
++					ret = flistxattr(fd, (char *)output + 1,
++							 cap);
++				if (cap && cap < (size_t)need)
++					CHECK(ret == -1 && errno == ERANGE);
++				else {
++					CHECK(ret == need);
++					if (cap)
++						check_list(output + 1, ret);
++				}
++				CHECK(output[0] == 0xa5 &&
++				      output[cap + 1] == 0xa5);
++			}
++		}
++		errno = 0;
++		CHECK(flistxattr(fd, bad, need) == -1 && errno == EFAULT);
++		CHECK(flistxattr(fd, bad, 0) == need);
++	}
++	/* Following a symlink reaches the regular-file attribute set. */
++	CHECK(listxattr(linkpath, (char *)output, 1024) ==
++	      flistxattr(fd, (char *)output + 2048, 1024));
++	free(output);
++	close(fd);
++	unlink(linkpath);
++	unlink(path);
++	rmdir(dir);
++	munmap(bad, pagesize);
++	printf("xattr buffer checks: %d; failures: %d\n", checks, failures);
++	return failures ? 1 : 0;
++}
