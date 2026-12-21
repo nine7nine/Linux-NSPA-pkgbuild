@@ -1,72 +1,12 @@
-ntsync 1012: snapshot e fields under obj_lock in CHANNEL_RECV / RECV2
-
-Cross-thread slab-use-after-free in ntsync_channel_recv (and the
-near-duplicate ntsync_channel_recv2) caught by KASAN under
-test-mixed-load-stress 2026-05-04:
-
-  BUG: KASAN: slab-use-after-free in ntsync_obj_ioctl+0x4e88/0x5ac0
-  Read of size 4 at addr ffff8882f2b2d638 by task test-mixed-load/29803
-  ...
-  Allocated by task 29798: ntsync_obj_ioctl+0x20c8 (kzalloc in SEND_PI)
-  Freed     by task 29798: ntsync_obj_ioctl+0x3e28 (kfree in SEND_PI cleanup)
-
-Race shape:
-
-  T-A (SEND_PI):                    T-B (RECV / RECV2):
-    kzalloc(e), refcount=1
-    obj_lock; insert e; obj_unlock
-    wait_event_interruptible (parks
-        on e->wq waiting e->replied)
-                                    obj_lock
-                                    e = pop pending
-                                    e->state = DISPATCHED
-                                    list_add_tail(&e->list, dispatched)
-                                    depth--
-                                    obj_unlock                <-- RACE OPEN
-    SIGUSR1 arrives (test shutdown
-        calls pthread_kill on the
-        sender);  wait wakes via
-        signal_pending; ret =
-        -ERESTARTSYS
-    obj_lock
-    state == DISPATCHED:
-        list_del(&e->list)
-    obj_unlock
-    refcount_dec_and_test → 0
-    kfree(e)                        apply_event_pi_boost(... e->policy,
-                                                        e->prio, ...)  ← UAF
-                                    args.* = e->id ... e->prio          ← UAF
-
-The 1009 refcount fix coordinated SEND_PI sleeper vs. REPLY's
-wake_up_all so REPLY's late wq access stays valid.  It did not cover
-the receiver, which never takes a refcount on e — the receiver pops
-e and then reads e->fields outside obj_lock.  When the sender is
-interrupted in this window the sender frees e before the receiver
-finishes reading.
-
-Fix: snapshot every field the receiver reads (entry_id, payload_off,
-reply_off, sender_tid, prio for both RECV and RECV2; thread_token in
-RECV2; policy + prio for the boost call) into local variables BEFORE
-dropping obj_lock.  After unlock the receiver only touches the
-snapshots — never e — so the sender's free is harmless.
-
-Chosen over taking a refcount on the receiver because:
-  - snapshot adds ~7 cache-hot struct loads (e was just touched by
-    pop + list_add_tail) on the gamma audio dispatcher's hot path
-  - refcount_inc + refcount_dec_and_test would add 2 atomics per RECV
-    forever; the dispatcher runs at audio rate, this matters
-  - snapshot is the smaller diff and matches NSPA's existing pattern
-    of preferring local-stack snapshots over per-call-site refcounts
-    when the pointer doesn't escape the function
-
-apply_event_pi_boost continues to run outside obj_lock (it can sleep
-under PREEMPT_RT) — it just operates on the snapshotted policy/prio
-values now.
+NSPA 7.4 rebase of 1012-ntsync-channel-recv-snapshot-pop-fields-uaf-fix.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
 
 Signed-off-by: NSPA-Claude <claude@nspa.local>
---- a/drivers/misc/ntsync.c	2026-04-30 21:05:58.851093317 -0500
-+++ b/drivers/misc/ntsync.c	2026-05-04 20:50:33.116062909 -0500
-@@ -1740,21 +1740,37 @@
+
+diff --git a/drivers/misc/ntsync.c b/drivers/misc/ntsync.c
+--- a/drivers/misc/ntsync.c
++++ b/drivers/misc/ntsync.c
+@@ -1741,21 +1741,37 @@
  	e->state = NTSYNC_CH_DISPATCHED;
  	list_add_tail(&e->list, &ch->u.channel.dispatched);
  	ch->u.channel.depth--;
@@ -79,7 +19,8 @@ Signed-off-by: NSPA-Claude <claude@nspa.local>
 -					 e->policy, e->prio, new_ep))
 -			new_ep = NULL;
 -	}
- 
+-
++
 +	/* NSPA 1012: snapshot e's fields BEFORE dropping obj_lock.  After
 +	 * unlock the SEND_PI sleeper can be interrupted (signal_pending),
 +	 * detach itself via list_del under obj_lock, drop its refcount and
@@ -113,7 +54,7 @@ Signed-off-by: NSPA-Claude <claude@nspa.local>
  	if (copy_to_user(argp, &args, sizeof(args)))
  		ret = -EFAULT;
  
-@@ -1820,20 +1836,28 @@
+@@ -1821,20 +1837,28 @@
  	 * a thread that died and deregistered between SEND_PI and RECV2
  	 * yields token=0 → userspace fallback to get_thread_from_id. */
  	e->thread_token = channel_lookup_token(ch, e->sender_tid);
@@ -124,7 +65,8 @@ Signed-off-by: NSPA-Claude <claude@nspa.local>
 -					 e->policy, e->prio, new_ep))
 -			new_ep = NULL;
 -	}
- 
+-
++
 +	/* NSPA 1012: snapshot e's fields BEFORE obj_unlock — see commentary
 +	 * in ntsync_channel_recv above.  Same SEND_PI-cleanup-vs-receiver
 +	 * race window applies here. */

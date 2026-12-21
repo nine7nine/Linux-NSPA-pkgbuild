@@ -1,27 +1,16 @@
+NSPA 7.4 rebase of 0202-sched-fair-Always_update_CPU_capacity_when_load_balancing.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 369aaaa73a4dc8cfa32df90ee6b3ad27c625095f Mon Sep 17 00:00:00 2001
 From: Sultan Alsawaf <sultan@kerneltoast.com>
 Date: Tue, 4 Jul 2023 20:46:18 -0700
 Subject: [PATCH] sched/fair: Always update CPU capacity when load balancing
-
-Limiting CPU capacity updates, which are quite cheap, results in worse
-balancing decisions during opportunistic balancing (e.g., SD_BALANCE_WAKE).
-This causes opportunistic placement decisions to be skewed using stale CPU
-capacity data, and when a CPU isn't idling much, its capacity suffers from
-even more staleness since the only exception to the 100 ms capacity update
-ratelimit is a CPU exiting idle.
-
-Since the capacity updates are cheap, always do it when load balancing in
-order to improve opportunistic task placement decisions.
-
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
----
- 0 files changed
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 209ec6f..9bf3d49 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -11774,11 +11774,6 @@ void update_group_capacity(struct sched_domain *sd, int cpu)
+@@ -11771,11 +11771,6 @@
  	struct sched_domain *child = sd->child;
  	struct sched_group *group, *sdg = sd->groups;
  	unsigned long capacity, min_capacity, max_capacity;
@@ -33,7 +22,7 @@ index 209ec6f..9bf3d49 100644
  
  	if (!child) {
  		update_cpu_capacity(sd, cpu);
-@@ -12964,9 +12959,7 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
+@@ -12978,9 +12973,7 @@
  			sds->local = sg;
  			sgs = local;
  
@@ -45,10 +34,9 @@ index 209ec6f..9bf3d49 100644
  
  		update_sg_lb_stats(env, sds, sg, sgs, &sg_overloaded);
 diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
-index 4c25fbe..b1fe80f 100644
 --- a/kernel/sched/sched.h
 +++ b/kernel/sched/sched.h
-@@ -2255,7 +2255,6 @@ struct sched_group_capacity {
+@@ -2320,7 +2320,6 @@
  	unsigned long		capacity;
  	unsigned long		min_capacity;		/* Min per-CPU capacity in group */
  	unsigned long		max_capacity;		/* Max per-CPU capacity in group */

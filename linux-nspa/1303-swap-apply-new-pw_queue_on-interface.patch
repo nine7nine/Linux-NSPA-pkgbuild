@@ -1,41 +1,14 @@
+NSPA 7.4 rebase of 1303-swap-apply-new-pw_queue_on-interface.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 934fa125959acc18363bfbfed9ec89458a07135a Mon Sep 17 00:00:00 2001
 From: Leonardo Bras <leobras.c@gmail.com>
 Date: Sun, 8 Nov 2026 22:07:06 +0000
 Subject: [PATCH 3/5] swap: apply new pw_queue_on() interface
-
-Make use of the new pw_{un,}lock*() and pw_queue_on() interface to improve
-performance & latency.
-
-For functions that may be scheduled in a different cpu, replace
-local_{un,}lock*() by pw_{un,}lock*(), and replace schedule_work_on() by
-pw_queue_on(). The same happens for flush_work() and pw_flush().
-
-The change requires allocation of pw_structs instead of a work_structs,
-and changing parameters of a few functions to include the cpu parameter.
-
-This should bring no relevant performance impact on non-PWLOCKS kernels:
-For functions that may be scheduled in a different cpu, the local_*lock's
-this_cpu_ptr() becomes a per_cpu_ptr(smp_processor_id()).
-
 Signed-off-by: Leonardo Bras <leobras.c@gmail.com>
 Signed-off-by: Marcelo Tosatti <mtosatti@redhat.com>
-[ Ported to 7.3.1: LRU batches are in mm/folio.c, which has no
-  swap_setup(), so the pw_lock_init() loop moved to a new
-  folio_batch_locks_init(). It and mlock_init() are called from
-  mm_core_init() instead of swap_setup()/module_init(), so the locks are
-  initialized before the first LRU or mlock batch use. Added the
-  !CONFIG_MMU stubs for mlock_drain_cpu(), mlock_drain_offline() and
-  mlock_init(). ]
----
- mm/folio.c      | 77 +++++++++++++++++++++++++++++--------------------
- mm/internal.h   | 10 +++++--
- mm/mlock.c      | 50 +++++++++++++++++++++++---------
- mm/mm_init.c    |  4 +++
- mm/page_alloc.c |  2 +-
- 5 files changed, 95 insertions(+), 48 deletions(-)
 
 diff --git a/mm/folio.c b/mm/folio.c
-index fd896319c..10c594f96 100644
 --- a/mm/folio.c
 +++ b/mm/folio.c
 @@ -31,7 +31,7 @@
@@ -47,7 +20,7 @@ index fd896319c..10c594f96 100644
  #include <linux/buffer_head.h>
  #include <linux/kvm_types.h>
  
-@@ -46,7 +46,7 @@ struct cpu_fbatches {
+@@ -46,7 +46,7 @@
  	 * The following folio batches are grouped together because they are protected
  	 * by disabling preemption (and interrupts remain enabled).
  	 */
@@ -56,7 +29,7 @@ index fd896319c..10c594f96 100644
  	struct folio_batch lru_add;
  	struct folio_batch lru_deactivate_file;
  	struct folio_batch lru_deactivate;
-@@ -55,14 +55,27 @@ struct cpu_fbatches {
+@@ -55,14 +55,27 @@
  	struct folio_batch lru_activate;
  #endif
  	/* Protecting the following batches which require disabling interrupts */
@@ -89,7 +62,7 @@ index fd896319c..10c594f96 100644
  
  static void __page_cache_release(struct folio *folio, struct lruvec **lruvecp,
  		unsigned long *flagsp)
-@@ -216,18 +229,18 @@ static void __folio_batch_add_and_move(struct folio_batch __percpu *fbatch,
+@@ -242,18 +255,18 @@
  	folio_get(folio);
  
  	if (disable_irq)
@@ -112,7 +85,7 @@ index fd896319c..10c594f96 100644
  }
  
  #define folio_batch_add_and_move(folio, op)		\
-@@ -325,7 +338,7 @@ static void __lru_cache_activate_folio(struct folio *folio)
+@@ -351,7 +364,7 @@
  	struct folio_batch *fbatch;
  	int i;
  
@@ -121,7 +94,7 @@ index fd896319c..10c594f96 100644
  	fbatch = this_cpu_ptr(&cpu_fbatches.lru_add);
  
  	/*
-@@ -347,7 +360,7 @@ static void __lru_cache_activate_folio(struct folio *folio)
+@@ -373,7 +386,7 @@
  		}
  	}
  
@@ -130,7 +103,7 @@ index fd896319c..10c594f96 100644
  }
  
  #ifdef CONFIG_LRU_GEN
-@@ -634,9 +647,9 @@ void lru_add_drain_cpu(int cpu)
+@@ -661,9 +674,9 @@
  		unsigned long flags;
  
  		/* No harm done if a racing interrupt already did this */
@@ -142,7 +115,7 @@ index fd896319c..10c594f96 100644
  	}
  
  	fbatch = &fbatches->lru_deactivate_file;
-@@ -714,9 +727,9 @@ void folio_mark_lazyfree(struct folio *folio)
+@@ -741,9 +754,9 @@
  
  void lru_add_drain(void)
  {
@@ -154,17 +127,18 @@ index fd896319c..10c594f96 100644
  	mlock_drain_local();
  }
  
-@@ -726,30 +739,30 @@ void lru_add_drain(void)
+@@ -753,30 +766,30 @@
   * the same cpu. It shouldn't be a problem in !SMP case since
   * the core is only one and the locks will disable preemption.
   */
 -static void lru_add_mm_drain(void)
-+static void lru_add_mm_drain(int cpu)
- {
+-{
 -	local_lock(&cpu_fbatches.lock);
 -	lru_add_drain_cpu(smp_processor_id());
 -	local_unlock(&cpu_fbatches.lock);
 -	mlock_drain_local();
++static void lru_add_mm_drain(int cpu)
++{
 +	pw_lock(&cpu_fbatches.lock, cpu);
 +	lru_add_drain_cpu(cpu);
 +	pw_unlock(&cpu_fbatches.lock, cpu);
@@ -185,17 +159,19 @@ index fd896319c..10c594f96 100644
  #ifdef CONFIG_SMP
  
 -static DEFINE_PER_CPU(struct work_struct, lru_add_drain_work);
-+static DEFINE_PER_CPU(struct pw_struct, lru_add_drain_pw);
- 
+-
 -static void lru_add_drain_per_cpu(struct work_struct *dummy)
-+static void lru_add_drain_per_cpu(struct work_struct *w)
- {
+-{
 -	lru_add_mm_drain();
++static DEFINE_PER_CPU(struct pw_struct, lru_add_drain_pw);
++
++static void lru_add_drain_per_cpu(struct work_struct *w)
++{
 +	lru_add_mm_drain(pw_get_cpu(w));
  }
  
  static DEFINE_PER_CPU(struct work_struct, bh_add_drain_work);
-@@ -866,12 +879,12 @@ static inline void __lru_add_drain_all(bool force_all_cpus)
+@@ -893,12 +906,12 @@
  	cpumask_clear(&has_mm_work);
  	cpumask_clear(&has_bh_work);
  	for_each_online_cpu(cpu) {
@@ -211,7 +187,7 @@ index fd896319c..10c594f96 100644
  			__cpumask_set_cpu(cpu, &has_mm_work);
  		}
  
-@@ -883,7 +896,7 @@ static inline void __lru_add_drain_all(bool force_all_cpus)
+@@ -910,7 +923,7 @@
  	}
  
  	for_each_cpu(cpu, &has_mm_work)
@@ -220,7 +196,7 @@ index fd896319c..10c594f96 100644
  
  	for_each_cpu(cpu, &has_bh_work)
  		flush_work(&per_cpu(bh_add_drain_work, cpu));
-@@ -980,7 +993,7 @@ void lru_cache_disable(void)
+@@ -1007,7 +1020,7 @@
  #ifdef CONFIG_SMP
  	__lru_add_drain_all(true);
  #else
@@ -230,10 +206,9 @@ index fd896319c..10c594f96 100644
  #endif
  }
 diff --git a/mm/internal.h b/mm/internal.h
-index 38b116521..b12b68e35 100644
 --- a/mm/internal.h
 +++ b/mm/internal.h
-@@ -1008,10 +1008,12 @@ static inline void munlock_vma_folio(struct folio *folio,
+@@ -1034,10 +1034,12 @@
  		munlock_folio(folio);
  }
  
@@ -247,7 +222,7 @@ index 38b116521..b12b68e35 100644
  
  extern pmd_t maybe_pmd_mkwrite(pmd_t pmd, struct vm_area_struct *vma);
  
-@@ -1138,9 +1140,13 @@ static inline void unmap_mapping_folio(struct folio *folio) { }
+@@ -1165,8 +1167,12 @@
  static inline void mlock_new_folio(struct folio *folio) { }
  static inline bool need_mlock_drain(int cpu) { return false; }
  static inline void mlock_drain_local(void) { }
@@ -256,14 +231,12 @@ index 38b116521..b12b68e35 100644
 +static inline void mlock_drain_offline(int cpu) { }
 +static inline int mlock_init(void) { return 0; }
  #endif /* !CONFIG_MMU */
- 
-+void __init folio_batch_locks_init(void);
 +
++void __init folio_batch_locks_init(void);
+ 
  #ifdef CONFIG_NUMA
  extern int node_reclaim_mode;
- 
 diff --git a/mm/mlock.c b/mm/mlock.c
-index 39215a3ea..2067d7fae 100644
 --- a/mm/mlock.c
 +++ b/mm/mlock.c
 @@ -25,17 +25,16 @@
@@ -287,7 +260,7 @@ index 39215a3ea..2067d7fae 100644
  
  bool can_do_mlock(void)
  {
-@@ -209,18 +208,29 @@ static void mlock_folio_batch(struct folio_batch *fbatch)
+@@ -209,18 +208,29 @@
  	folios_put(fbatch);
  }
  
@@ -312,15 +285,17 @@ index 39215a3ea..2067d7fae 100644
  	if (folio_batch_count(fbatch))
  		mlock_folio_batch(fbatch);
 -	local_unlock(&mlock_fbatch.lock);
-+	pw_unlock_local(&mlock_fbatch.lock);
- }
- 
+-}
+-
 -void mlock_drain_remote(int cpu)
++	pw_unlock_local(&mlock_fbatch.lock);
++}
++
 +void mlock_drain_offline(int cpu)
  {
  	struct folio_batch *fbatch;
  
-@@ -243,7 +253,7 @@ void mlock_folio(struct folio *folio)
+@@ -243,7 +253,7 @@
  {
  	struct folio_batch *fbatch;
  
@@ -329,7 +304,7 @@ index 39215a3ea..2067d7fae 100644
  	fbatch = this_cpu_ptr(&mlock_fbatch.fbatch);
  
  	if (!folio_test_set_mlocked(folio)) {
-@@ -257,7 +267,7 @@ void mlock_folio(struct folio *folio)
+@@ -257,7 +267,7 @@
  	if (!folio_batch_add(fbatch, mlock_lru(folio)) ||
  	    !folio_may_be_lru_cached(folio) || lru_cache_disabled())
  		mlock_folio_batch(fbatch);
@@ -338,7 +313,7 @@ index 39215a3ea..2067d7fae 100644
  }
  
  /**
-@@ -269,7 +279,7 @@ void mlock_new_folio(struct folio *folio)
+@@ -269,7 +279,7 @@
  	struct folio_batch *fbatch;
  	int nr_pages = folio_nr_pages(folio);
  
@@ -347,7 +322,7 @@ index 39215a3ea..2067d7fae 100644
  	fbatch = this_cpu_ptr(&mlock_fbatch.fbatch);
  	folio_set_mlocked(folio);
  
-@@ -280,7 +290,7 @@ void mlock_new_folio(struct folio *folio)
+@@ -280,7 +290,7 @@
  	if (!folio_batch_add(fbatch, mlock_new(folio)) ||
  	    !folio_may_be_lru_cached(folio) || lru_cache_disabled())
  		mlock_folio_batch(fbatch);
@@ -356,7 +331,7 @@ index 39215a3ea..2067d7fae 100644
  }
  
  /**
-@@ -291,7 +301,7 @@ void munlock_folio(struct folio *folio)
+@@ -291,7 +301,7 @@
  {
  	struct folio_batch *fbatch;
  
@@ -365,7 +340,7 @@ index 39215a3ea..2067d7fae 100644
  	fbatch = this_cpu_ptr(&mlock_fbatch.fbatch);
  	/*
  	 * folio_test_clear_mlocked(folio) must be left to __munlock_folio(),
-@@ -301,7 +311,7 @@ void munlock_folio(struct folio *folio)
+@@ -301,7 +311,7 @@
  	if (!folio_batch_add(fbatch, folio) ||
  	    !folio_may_be_lru_cached(folio) || lru_cache_disabled())
  		mlock_folio_batch(fbatch);
@@ -374,7 +349,7 @@ index 39215a3ea..2067d7fae 100644
  }
  
  static inline unsigned int folio_mlock_step(struct folio *folio,
-@@ -836,3 +846,17 @@ void user_shm_unlock(size_t size, struct ucounts *ucounts)
+@@ -823,3 +833,17 @@
  	spin_unlock(&shmlock_user_lock);
  	put_ucounts(ucounts);
  }
@@ -393,10 +368,9 @@ index 39215a3ea..2067d7fae 100644
 +}
 +
 diff --git a/mm/mm_init.c b/mm/mm_init.c
-index 1533aebaf..2518ffdfc 100644
 --- a/mm/mm_init.c
 +++ b/mm/mm_init.c
-@@ -2645,6 +2645,10 @@ void __init mm_core_init(void)
+@@ -2701,6 +2701,10 @@
  	arch_mm_preinit();
  	init_zero_page_pfn();
  
@@ -408,10 +382,9 @@ index 1533aebaf..2518ffdfc 100644
  	BUILD_BUG_ON(MAX_ZONELISTS > 2);
  	build_all_zonelists(NULL);
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 12fac9084..bb1c6fd1b 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
-@@ -6465,7 +6465,7 @@ static int page_alloc_cpu_dead(unsigned int cpu)
+@@ -6533,7 +6533,7 @@
  	struct zone *zone;
  
  	lru_add_drain_cpu(cpu);
@@ -420,6 +393,3 @@ index 12fac9084..bb1c6fd1b 100644
  	drain_pages(cpu);
  
  	/*
--- 
-2.43.0
-

@@ -1,5 +1,9 @@
+NSPA 7.4 rebase of 0053-Kcompressd-Unofficial-v0.5.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
-index 94f9c3f..99638c2 100644
 --- a/include/linux/mmzone.h
 +++ b/include/linux/mmzone.h
 @@ -24,6 +24,7 @@
@@ -10,7 +14,7 @@ index 94f9c3f..99638c2 100644
  #include <asm/page.h>
  
  /* Free memory management - zoned buddy allocator.  */
-@@ -1535,6 +1536,12 @@ typedef struct pglist_data {
+@@ -1544,6 +1545,12 @@
  
  	atomic_t kswapd_failures;	/* Number of 'reclaimed == 0' runs */
  
@@ -24,10 +28,9 @@ index 94f9c3f..99638c2 100644
  	int kcompactd_max_order;
  	enum zone_type kcompactd_highest_zoneidx;
 diff --git a/include/linux/swap.h b/include/linux/swap.h
-index 5658a16..8954529 100644
 --- a/include/linux/swap.h
 +++ b/include/linux/swap.h
-@@ -551,5 +551,7 @@ static inline bool mem_cgroup_swap_full(struct folio *folio)
+@@ -584,5 +584,7 @@
  			continue;				\
  		else
  
@@ -36,10 +39,9 @@ index 5658a16..8954529 100644
  #endif /* __KERNEL__*/
  #endif /* _LINUX_SWAP_H */
 diff --git a/mm/mm_init.c b/mm/mm_init.c
-index 8a3e22f..c5f21f8 100644
 --- a/mm/mm_init.c
 +++ b/mm/mm_init.c
-@@ -1334,6 +1334,7 @@ static void __meminit pgdat_init_internals(struct pglist_data *pgdat)
+@@ -1417,6 +1417,7 @@
  	pgdat_init_kcompactd(pgdat);
  
  	init_waitqueue_head(&pgdat->kswapd_wait);
@@ -48,7 +50,6 @@ index 8a3e22f..c5f21f8 100644
  
  	for (i = 0; i < NR_VMSCAN_THROTTLE; i++)
 diff --git a/mm/page_io.c b/mm/page_io.c
-index 8896257..7c9346e 100644
 --- a/mm/page_io.c
 +++ b/mm/page_io.c
 @@ -26,6 +26,8 @@
@@ -60,11 +61,10 @@ index 8896257..7c9346e 100644
  #include "swap.h"
  #include "swap_table.h"
  
-@@ -197,6 +199,101 @@ static void swap_zeromap_folio_clear(struct folio *folio)
- 	swap_cluster_unlock(ci);
+@@ -198,6 +200,101 @@
  }
  
-+/*
+ /*
 + * do_swapout() - Write a folio to swap space
 + * @folio: The folio to write out
 + *
@@ -80,7 +80,7 @@ index 8896257..7c9346e 100644
 +		count_mthp_stat(folio_order(folio), MTHP_STAT_ZSWPOUT);
 +		folio_unlock(folio);
 +	} else {
-+		__swap_writepage(&ctx, folio); /* Implies folio_unlock(folio) */
++		__swap_writeout(&ctx, folio); /* Implies folio_unlock(folio) */
 +		swap_write_submit(&ctx);
 +	}
 +
@@ -159,13 +159,15 @@ index 8896257..7c9346e 100644
 +	return ret;
 +}
 +
- /*
++/*
   * We may have stale swap cache pages in memory: notice
   * them here and get rid of the unnecessary final write.
-@@ -235,6 +332,14 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
+  */
+@@ -234,6 +331,14 @@
+ 	 * swap entries.
  	 */
  	swap_zeromap_folio_clear(folio);
- 
++
 +	/*
 +	 * Compression within zswap and zram might block rmap, unmap
 +	 * of both file and anon pages, try to do compression async
@@ -173,14 +175,15 @@ index 8896257..7c9346e 100644
 +	 */
 +	if (kcompressd_store(folio))
 +		return 0;
-+
+ 
  	if (zswap_store(folio)) {
  		count_mthp_stat(folio_order(folio), MTHP_STAT_ZSWPOUT);
- 		goto out_unlock;
-@@ -255,6 +360,37 @@ int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio)
+@@ -253,6 +358,32 @@
+ out_unlock:
+ 	folio_unlock(folio);
  	return ret;
- }
- 
++}
++
 +/*
 + * kcompressd() - Kernel thread for compressing folios
 + * @p: Pointer to pg_data_t structure
@@ -193,13 +196,8 @@ index 8896257..7c9346e 100644
 +{
 +	pg_data_t *pgdat = (pg_data_t *)p;
 +	struct folio *folio;
-+	/* * kcompressd runs with PF_MEMALLOC and PF_KSWAPD flags set to
-+	 * allow it to allocate memory for compression without being
-+	 * restricted by the current memory allocation context.
-+	 * Also PF_KSWAPD prevents Intel Graphics driver from crashing
-+	 * the system in i915_gem_shrinker.c:i915_gem_shrinker_scan()
-+	 */
-+	current->flags |= PF_MEMALLOC | PF_KSWAPD;
++	/* Allow compression allocations to use the reclaim reserve. */
++	current->flags |= PF_MEMALLOC;
 +
 +	while (!kthread_should_stop()) {
 +		wait_event_interruptible(pgdat->kcompressd_wait,
@@ -210,24 +208,21 @@ index 8896257..7c9346e 100644
 +			do_swapout(folio);
 +	}
 +	return 0;
-+}
-+
+ }
+ 
  #if defined(CONFIG_MEMCG) && defined(CONFIG_BLK_CGROUP)
- static struct cgroup_subsys_state *folio_memcg_blkg_css(struct folio *folio)
- {
 diff --git a/mm/swap.h b/mm/swap.h
-index 90a551a..ff87d2f 100644
 --- a/mm/swap.h
 +++ b/mm/swap.h
-@@ -259,6 +259,7 @@ void swap_read_submit(struct swap_io_ctx *ctx);
+@@ -259,6 +259,7 @@
  void swap_write_submit(struct swap_io_ctx *ctx);
  int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio);
- void __swap_writepage(struct swap_io_ctx *ctx, struct folio *folio);
+ void __swap_writeout(struct swap_io_ctx *ctx, struct folio *folio);
 +int kcompressd(void *p);
  
  /* linux/mm/swap_state.c */
  extern struct address_space swap_space __read_mostly;
-@@ -461,6 +462,11 @@ static inline void __swap_cache_replace_folio(struct swap_cluster_info *ci,
+@@ -462,6 +463,11 @@
  		struct folio *old, struct folio *new)
  {
  }
@@ -240,10 +235,19 @@ index 90a551a..ff87d2f 100644
  
  static inline bool swap_cache_folio_mappable(struct folio *folio,
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index 4ac7811..a0d8b0d 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -7833,6 +7833,7 @@ unsigned long shrink_all_memory(unsigned long nr_to_reclaim)
+@@ -7722,7 +7722,8 @@
+ 
+ bool current_is_kswapd(void)
+ {
+-	return kthread_func(current) == kswapd;
++	return kthread_func(current) == kswapd ||
++	       kthread_func(current) == kcompressd;
+ }
+ EXPORT_SYMBOL_GPL(current_is_kswapd);
+ 
+@@ -7849,6 +7850,7 @@
  void __meminit kswapd_run(int nid)
  {
  	pg_data_t *pgdat = NODE_DATA(nid);
@@ -251,10 +255,11 @@ index 4ac7811..a0d8b0d 100644
  
  	pgdat_kswapd_lock(pgdat);
  	if (!pgdat->kswapd) {
-@@ -7846,7 +7847,28 @@ void __meminit kswapd_run(int nid)
+@@ -7862,7 +7864,28 @@
  		} else {
  			wake_up_process(pgdat->kswapd);
  		}
+-	}
 +		ret = kfifo_alloc(&pgdat->kcompress_fifo,
 +				KCOMPRESS_FIFO_SIZE * sizeof(struct folio *),
 +				GFP_KERNEL);
@@ -275,12 +280,12 @@ index 4ac7811..a0d8b0d 100644
 +		} else {
 +			wake_up_process(pgdat->kcompressd);
 +		}
- 	}
++	}
 +out:
  	pgdat_kswapd_unlock(pgdat);
  }
  
-@@ -7865,9 +7887,17 @@ void __meminit kswapd_stop(int nid)
+@@ -7881,8 +7904,16 @@
  		kthread_stop(kswapd);
  		pgdat->kswapd = NULL;
  	}
@@ -291,17 +296,17 @@ index 4ac7811..a0d8b0d 100644
 +	}
  	pgdat_kswapd_unlock(pgdat);
  }
- 
++
 +int vm_kcompressd = 24;
 +static int SYSCTL_KCOMPRESS_FIFO_SIZE = KCOMPRESS_FIFO_SIZE;
-+
+ 
  static const struct ctl_table vmscan_sysctl_table[] = {
  	{
- 		.procname	= "swappiness",
-@@ -7878,6 +7908,15 @@ static const struct ctl_table vmscan_sysctl_table[] = {
+@@ -7893,6 +7924,15 @@
+ 		.proc_handler	= proc_dointvec_minmax,
  		.extra1		= SYSCTL_ZERO,
  		.extra2		= SYSCTL_TWO_HUNDRED,
- 	},
++	},
 +	{
 +		.procname	= "kcompressd",
 +		.data		= &vm_kcompressd,
@@ -310,7 +315,6 @@ index 4ac7811..a0d8b0d 100644
 +		.proc_handler = proc_dointvec_minmax,
 +		.extra1		= SYSCTL_ZERO,
 +		.extra2		= &SYSCTL_KCOMPRESS_FIFO_SIZE,
-+	},
+ 	},
  #ifdef CONFIG_NUMA
  	{
- 		.procname	= "zone_reclaim_mode",

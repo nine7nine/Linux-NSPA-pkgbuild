@@ -1,6 +1,12 @@
+NSPA 7.4 rebase of 1122-dma-buf-sync_file-Speed_up_ioctl_by_omitting_debug_names.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
+diff --git a/drivers/dma-buf/sync_file.c b/drivers/dma-buf/sync_file.c
 --- a/drivers/dma-buf/sync_file.c
 +++ b/drivers/dma-buf/sync_file.c
-@@ -117,44 +117,7 @@ struct dma_fence *sync_file_get_fence(in
+@@ -117,44 +117,7 @@
  EXPORT_SYMBOL(sync_file_get_fence);
  
  /**
@@ -45,7 +51,7 @@
   * @a:		sync_file a
   * @b:		sync_file b
   *
-@@ -162,7 +125,7 @@ char *sync_file_get_name(struct sync_fil
+@@ -162,7 +125,7 @@
   * @a and @b.  @a and @b remain valid, independent sync_file. Returns the
   * new merged sync_file or NULL in case of error.
   */
@@ -54,7 +60,7 @@
  					 struct sync_file *b)
  {
  	struct sync_file *sync_file;
-@@ -178,7 +141,6 @@ static struct sync_file *sync_file_merge
+@@ -178,7 +141,6 @@
  		return NULL;
  	}
  	sync_file->fence = fence;
@@ -62,7 +68,7 @@
  	return sync_file;
  }
  
-@@ -217,11 +179,14 @@ static long sync_file_ioctl_merge(struct
+@@ -217,11 +179,14 @@
  	int err;
  	struct sync_file *fence2, *fence3;
  	struct sync_merge_data data;
@@ -78,7 +84,7 @@
  		err = -EFAULT;
  		goto err_put_fd;
  	}
-@@ -237,15 +202,14 @@ static long sync_file_ioctl_merge(struct
+@@ -237,15 +202,14 @@
  		goto err_put_fd;
  	}
  
@@ -96,7 +102,7 @@
  		err = -EFAULT;
  		goto err_put_fence3;
  	}
-@@ -268,26 +232,11 @@ err_put_fd:
+@@ -268,26 +232,11 @@
  static int sync_fill_fence_info(struct dma_fence *fence,
  				 struct sync_fence_info *info)
  {
@@ -124,7 +130,7 @@
  
  	return info->status;
  }
-@@ -295,15 +244,15 @@ static int sync_fill_fence_info(struct d
+@@ -295,15 +244,15 @@
  static long sync_file_ioctl_fence_info(struct sync_file *sync_file,
  				       unsigned long arg)
  {
@@ -135,16 +141,17 @@
  	struct dma_fence *fence;
 -	int ret;
 -	__u32 size;
-+	size_t len, offset;
- 
+-
 -	if (copy_from_user(&info, (void __user *)arg, sizeof(info)))
++	size_t len, offset;
++
 +	arg += offsetof(typeof(info), status);
 +	len = sizeof(info) - offsetof(typeof(info), status);
 +	if (copy_from_user(&info.status, (void __user *)arg, len))
  		return -EFAULT;
  
  	if (info.flags || info.pad)
-@@ -329,38 +278,32 @@ static long sync_file_ioctl_fence_info(s
+@@ -329,38 +278,32 @@
  	if (info.num_fences < num_fences)
  		return -EINVAL;
  
@@ -157,6 +164,8 @@
 +	offset = offsetof(struct sync_fence_info, status);
  	dma_fence_unwrap_for_each(fence, &iter, sync_file->fence) {
 -		int status;
+-
+-		status = sync_fill_fence_info(fence, &fence_info[num_fences++]);
 +		struct {
 +			__s32	status;
 +			__u32	flags;
@@ -165,8 +174,7 @@
 +		struct sync_fence_info *finfo = (void *)&fence_info - offset;
 +		int status = sync_fill_fence_info(fence, finfo);
 +		u64 dest;
- 
--		status = sync_fill_fence_info(fence, &fence_info[num_fences++]);
++
 +		/* Don't leak kernel memory to userspace via finfo->flags */
 +		finfo->flags = 0;
  		info.status = info.status <= 0 ? info.status : status;
@@ -201,7 +209,7 @@
  }
  
  static int sync_file_ioctl_set_deadline(struct sync_file *sync_file,
-
+diff --git a/include/linux/sync_file.h b/include/linux/sync_file.h
 --- a/include/linux/sync_file.h
 +++ b/include/linux/sync_file.h
 @@ -34,14 +34,6 @@
@@ -219,11 +227,10 @@
  #ifdef CONFIG_DEBUG_FS
  	struct list_head	sync_file_list;
  #endif
-@@ -57,6 +49,5 @@ struct sync_file {
+@@ -57,6 +49,5 @@
  
  struct sync_file *sync_file_create(struct dma_fence *fence);
  struct dma_fence *sync_file_get_fence(int fd);
 -char *sync_file_get_name(struct sync_file *sync_file, char *buf, int len);
  
  #endif /* _LINUX_SYNC_H */
-

@@ -1,8 +1,12 @@
+NSPA 7.4 rebase of 1102-misc-Avoid_Dynamic_Mem_Allocations.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/drivers/gpu/drm/drm_bridge.c b/drivers/gpu/drm/drm_bridge.c
-index a52d5f5..ab36503 100644
 --- a/drivers/gpu/drm/drm_bridge.c
 +++ b/drivers/gpu/drm/drm_bridge.c
-@@ -1259,6 +1259,7 @@ drm_atomic_bridge_chain_select_bus_fmts(struct drm_bridge *bridge,
+@@ -1284,6 +1284,7 @@
  	struct drm_bridge_state *last_bridge_state;
  	unsigned int i, num_out_bus_fmts = 0;
  	enum drm_connector_color_format fmt;
@@ -10,7 +14,7 @@ index a52d5f5..ab36503 100644
  	u32 *out_bus_fmts;
  	int ret = 0;
  
-@@ -1289,9 +1290,7 @@ drm_atomic_bridge_chain_select_bus_fmts(struct drm_bridge *bridge,
+@@ -1314,9 +1315,7 @@
  			return -ENOMEM;
  	} else {
  		num_out_bus_fmts = 1;
@@ -21,7 +25,7 @@ index a52d5f5..ab36503 100644
  
  		if (conn->display_info.num_bus_formats &&
  		    conn->display_info.bus_formats)
-@@ -1327,7 +1326,8 @@ drm_atomic_bridge_chain_select_bus_fmts(struct drm_bridge *bridge,
+@@ -1352,7 +1351,8 @@
  		}
  	}
  
@@ -32,10 +36,9 @@ index a52d5f5..ab36503 100644
  	return ret;
  }
 diff --git a/fs/kernfs/file.c b/fs/kernfs/file.c
-index 8e0e90c..14205f7 100644
 --- a/fs/kernfs/file.c
 +++ b/fs/kernfs/file.c
-@@ -306,6 +306,7 @@ static ssize_t kernfs_fop_write_iter(struct kiocb *iocb, struct iov_iter *iter)
+@@ -313,6 +313,7 @@
  	struct kernfs_open_file *of = kernfs_of(iocb->ki_filp);
  	ssize_t len = iov_iter_count(iter);
  	const struct kernfs_ops *ops;
@@ -43,7 +46,7 @@ index 8e0e90c..14205f7 100644
  	char *buf;
  
  	if (of->atomic_write_len) {
-@@ -315,13 +316,17 @@ static ssize_t kernfs_fop_write_iter(struct kiocb *iocb, struct iov_iter *iter)
+@@ -322,13 +323,17 @@
  		len = min_t(size_t, len, PAGE_SIZE);
  	}
  
@@ -68,7 +71,7 @@ index 8e0e90c..14205f7 100644
  
  	if (copy_from_iter(buf, len, iter) != len) {
  		len = -EFAULT;
-@@ -355,7 +360,7 @@ static ssize_t kernfs_fop_write_iter(struct kiocb *iocb, struct iov_iter *iter)
+@@ -362,7 +367,7 @@
  out_free:
  	if (buf == of->prealloc_buf)
  		mutex_unlock(&of->prealloc_mutex);
@@ -80,7 +83,7 @@ index 8e0e90c..14205f7 100644
 diff --git a/mm/madvise.c b/mm/madvise.c
 --- a/mm/madvise.c
 +++ b/mm/madvise.c
-@@ -2214,26 +2214,27 @@
+@@ -2238,26 +2238,27 @@
  int set_anon_vma_name(unsigned long addr, unsigned long size,
  		      const char __user *uname)
  {

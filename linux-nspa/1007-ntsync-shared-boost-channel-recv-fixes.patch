@@ -1,29 +1,12 @@
-ntsync 1007 (combined 1007-1008): exclusive recv + channel-entry refcount
+NSPA 7.4 rebase of 1007-ntsync-shared-boost-channel-recv-fixes.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
 
-Combined patch — 1007 (channel exclusive recv) and 1008 (channel-entry
-refcount for REPLY-vs-SEND_PI UAF) fold into one chunk because no
-intermediate post-1007 snapshot exists.
 
-1007: channel exclusive recv — close priority-inversion race in
-ntsync_channel_send_pi.  Speculative boost of recv_wq.head was racing
-with non-exclusive waiters (wait_event_interruptible default).  Non-head
-receivers could win the entry-pop race, leaving the boosted head with
-high priority + no work and the winner with low priority + actual work
-— a real priority inversion.
 
-1008: refcount channel entries to fix REPLY-vs-SEND_PI UAF.  REPLY's
-wake_up_all on e->wq runs outside obj_lock; SEND_PI cleanup can free
-the entry between REPLY's obj_unlock and REPLY's wake_up_all reaching
-the freed wait queue.  refcount_t on channel_entry; whichever
-decrement reaches 0 frees.
-
-Regenerated 2026-05-04 from snapshot delta ntsync.c.post1006 →
-ntsync.c.post1008 to replace the original 1007/1008 .patch files.
-
----
+diff --git a/drivers/misc/ntsync.c b/drivers/misc/ntsync.c
 --- a/drivers/misc/ntsync.c
 +++ b/drivers/misc/ntsync.c
-@@ -74,6 +74,20 @@
+@@ -75,6 +75,20 @@
  		struct {
  			bool manual;
  			bool signaled;
@@ -44,11 +27,21 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  		} event;
  		/* NSPA: kernel-mediated request/reply mailbox. */
  		struct {
-@@ -1100,33 +1114,88 @@
+@@ -1101,33 +1115,88 @@
  }
  
  /*
 - * NSPA: Set an event and atomically apply a PI boost to the first waiter.
+- *
+- * Used for cross-thread SendMessage bypass: the sender (e.g. an
+- * RT AudioCalc thread) signals the receiver's queue event with its
+- * own priority intent.  The kernel wakes the receiver at the boosted
+- * priority; the boost auto-releases on the receiver's next wait entry.
+- *
+- * If no waiter is currently blocked, behaves exactly like EVENT_SET —
+- * the signal is latched and a future wait_any returns immediately.
+- * No boost can be applied in that case (no target); the sender's
+- * intent is "boost whoever handles my message *now*".
 + * NSPA: Consume any pending EVENT_SET_PI boost staged on @event and
 + * apply it to current task.  Called from wait_any/wait_all return paths
 + * when @event is the obj that signaled the wait.  One-shot — first
@@ -60,16 +53,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
 + * returned without queueing was never visible to event->any_waiters,
 + * so no target could be captured and no boost was applied — observed
 + * as ~4% missing-boost rate under PREEMPT_RT debug-kernel scheduling.
-  *
-- * Used for cross-thread SendMessage bypass: the sender (e.g. an
-- * RT AudioCalc thread) signals the receiver's queue event with its
-- * own priority intent.  The kernel wakes the receiver at the boosted
-- * priority; the boost auto-releases on the receiver's next wait entry.
-- *
-- * If no waiter is currently blocked, behaves exactly like EVENT_SET —
-- * the signal is latched and a future wait_any returns immediately.
-- * No boost can be applied in that case (no target); the sender's
-- * intent is "boost whoever handles my message *now*".
++ *
 + * Caller must NOT hold obj_lock; this takes it.
 + */
 +static void consume_event_pi_boost(struct ntsync_obj *event)
@@ -150,7 +134,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  	bool all;
  
  	if (event->type != NTSYNC_TYPE_EVENT)
-@@ -1142,31 +1211,24 @@
+@@ -1143,30 +1212,23 @@
  	if (args.prio < 1 || args.prio > MAX_RT_PRIO - 1)
  		return -EINVAL;
  
@@ -173,7 +157,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
 +
  	/* Signal identical to EVENT_SET — set, try wake-all, try wake-any. */
  	event->u.event.signaled = true;
- 
+-
 -	/* Capture the first waiter while under obj->lock so the reference
 -	 * is safe even after try_wake_any_event rearranges the queue.
 -	 * Priority-ordered queue (Patch 1002) means list head is the
@@ -186,11 +170,10 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
 -		target = entry->q->task;
 -		get_task_struct(target);
 -	}
--
+ 
  	if (all)
  		try_wake_all_obj(dev, event, &pi_work);
- 	try_wake_any_event(event);
-@@ -1175,16 +1237,8 @@
+@@ -1176,16 +1238,8 @@
  
  	ntsync_pi_work_finish(&pi_work);
  
@@ -209,7 +192,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  
  	return 0;
  }
-@@ -1192,6 +1246,7 @@
+@@ -1193,6 +1247,7 @@
  static int ntsync_event_reset(struct ntsync_obj *event, void __user *argp)
  {
  	struct ntsync_device *dev = event->dev;
@@ -217,7 +200,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  	__u32 prev_state;
  	bool all;
  
-@@ -1203,8 +1258,15 @@
+@@ -1204,7 +1259,14 @@
  	prev_state = event->u.event.signaled;
  	event->u.event.signaled = false;
  
@@ -227,13 +210,12 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
 +	event->u.event.pending_pi.new_ep = NULL;
 +
  	ntsync_unlock_obj(dev, event, all);
- 
-+	kfree(prior_new_ep);
 +
++	kfree(prior_new_ep);
+ 
  	if (put_user(prev_state, (__u32 __user *)argp))
  		return -EFAULT;
- 
-@@ -1563,7 +1625,13 @@
+@@ -1564,7 +1626,13 @@
  	obj_lock(ch);
  	while (RB_EMPTY_ROOT(&ch->u.channel.pending)) {
  		obj_unlock(ch);
@@ -248,7 +230,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  			!RB_EMPTY_ROOT(&ch->u.channel.pending));
  		if (ret < 0) {
  			kfree(new_ep);
-@@ -1625,7 +1693,8 @@
+@@ -1626,7 +1694,8 @@
  	obj_lock(ch);
  	while (RB_EMPTY_ROOT(&ch->u.channel.pending)) {
  		obj_unlock(ch);
@@ -259,19 +241,19 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  		if (ret < 0) {
  			kfree(new_ep);
 @@ -1820,6 +1889,12 @@
+ 		ntsync_pi_drop(obj, &pi_work);
  		ntsync_pi_work_finish(&pi_work);
  	}
- 
++
 +	/* NSPA: free any unconsumed EVENT_SET_PI staging — the signal was
 +	 * either consumed (clears it), reset (clears it), or the event
 +	 * died unconsumed (this path). */
 +	if (obj->type == NTSYNC_TYPE_EVENT)
 +		kfree(obj->u.event.pending_pi.new_ep);
-+
+ 
  	/* NSPA: channels should be empty by the time we're freed.  Pending
  	 * and dispatched senders hold the file open via ioctl ref, so we
- 	 * cannot reach this path with active entries.  WARN if we do. */
-@@ -2254,6 +2329,7 @@
+@@ -2260,6 +2335,7 @@
  
  	/* and finally, unqueue */
  unqueue:
@@ -279,7 +261,7 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  	for (i = 0; i < total_count; i++) {
  		struct ntsync_q_entry *entry = &q->entries[i];
  		struct ntsync_obj *obj = entry->obj;
-@@ -2269,10 +2345,15 @@
+@@ -2275,10 +2351,15 @@
  			ntsync_pi_recalc(obj, &pi_work);
  		ntsync_unlock_obj(dev, obj, all);
  
@@ -296,17 +278,17 @@ ntsync.c.post1008 to replace the original 1007/1008 .patch files.
  	if (signaled != -1) {
  		struct ntsync_wait_args __user *user_args = argp;
  
-@@ -2421,6 +2502,13 @@
+@@ -2426,6 +2507,13 @@
+ 		}
  
  		atomic_dec(&obj->all_hint);
- 
++
 +		/* NSPA: TODO — wait_all consumer hook for EVENT_SET_PI deferred
 +		 * boost.  Cannot call consume_event_pi_boost here because it
 +		 * takes obj's wait-all lock path and we already hold
 +		 * wait_all_lock.  Audio-callback path uses wait_any (handled in
 +		 * the wait_any unqueue), so this is rare in practice; revisit
 +		 * if cross-event boost becomes a workload concern. */
-+
+ 
  		put_obj(obj);
  	}
- 

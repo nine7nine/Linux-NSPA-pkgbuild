@@ -1,8 +1,12 @@
+NSPA 7.4 rebase of 0024-Kernel_tuning-CONFIG_NSPA.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/mm/swap_state.c b/mm/swap_state.c
-index f3961fd..4e086f5 100644
 --- a/mm/swap_state.c
 +++ b/mm/swap_state.c
-@@ -1014,6 +1014,10 @@ static const struct ctl_table swap_readahead_sysctl_table[] = {
+@@ -1078,6 +1078,10 @@
  
  static void __init swap_readahead_setup(void)
  {
@@ -13,7 +17,7 @@ index f3961fd..4e086f5 100644
  	unsigned long megs = PAGES_TO_MB(totalram_pages());
  
  	/* Use a smaller cluster for small-memory machines */
-@@ -1026,6 +1030,7 @@ static void __init swap_readahead_setup(void)
+@@ -1090,6 +1094,7 @@
  	 * _really_ don't want to cluster much more
  	 */
  

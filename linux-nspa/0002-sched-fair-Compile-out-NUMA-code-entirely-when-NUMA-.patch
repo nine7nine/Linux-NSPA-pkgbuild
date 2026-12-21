@@ -1,23 +1,17 @@
+NSPA 7.4 rebase of 0002-sched-fair-Compile-out-NUMA-code-entirely-when-NUMA-.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 301e79c65a75d101e3987605feaf896021ead227 Mon Sep 17 00:00:00 2001
 From: Sultan Alsawaf <sultan@kerneltoast.com>
 Date: Thu, 6 May 2021 00:12:28 -0700
 Subject: [PATCH 30/60] sched/fair: Compile out NUMA code entirely when NUMA is
- disabled
-
-Scheduler code is very hot and every little optimization counts. Instead
-of constantly checking sched_numa_balancing when NUMA is disabled,
-compile it out.
-
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
 Signed-off-by: Alexander Winkowski <dereference23@outlook.com>
----
- 0 files changed
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 0f23644..7e7c757 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -4194,7 +4194,8 @@ void task_numa_fault(int last_cpupid, int mem_node, int pages, int flags)
+@@ -4148,7 +4148,8 @@
  	struct numa_group *ng;
  	int priv;
  
@@ -27,7 +21,7 @@ index 0f23644..7e7c757 100644
  		return;
  
  	/* for example, ksmd faulting in a user's mm */
-@@ -15359,7 +15360,8 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
+@@ -15365,7 +15366,8 @@
  	if (queued)
  		return;
  

@@ -1,88 +1,21 @@
+NSPA 7.4 rebase of 1301-Introducing-pw_lock-and-per-cpu-queue-flush-work.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 8b7f10a389a6d5bb3cb803265c674e6db2b37177 Mon Sep 17 00:00:00 2001
 From: Leonardo Bras <leobras.c@gmail.com>
 Date: Mon, 18 May 2026 22:27:47 -0300
 Subject: [PATCH 1/5] Introducing pw_lock() and per-cpu queue & flush work
-
-Some places in the kernel implement a parallel programming strategy
-consisting on local_locks() for most of the work, and some rare remote
-operations are scheduled on target cpu. This keeps cache bouncing low since
-cacheline tends to be mostly local, and avoids the cost of locks in non-RT
-kernels, even though the very few remote operations will be expensive due
-to scheduling overhead.
-
-On the other hand, for RT workloads this can represent a problem:
-scheduling work on remote cpu that are executing low latency tasks
-is undesired and can introduce unexpected deadline misses.
-
-It's interesting, though, that local_lock()s in RT kernels become
-spinlock(). We can make use of those to avoid scheduling work on a remote
-cpu by directly updating another cpu's per_cpu structure, while holding
-it's spinlock().
-
-In order to do that, it's necessary to introduce a new set of functions to
-make it possible to get another cpu's per-cpu "local" lock (pw_{un,}lock*)
-and also do the corresponding queueing (pw_queue_on()) and flushing
-(pw_flush()) helpers to run the remote work.
-
-Users of non-RT kernels but with low latency requirements can select
-similar functionality by using the CONFIG_PWLOCKS compile time option.
-
-On CONFIG_PWLOCKS disabled kernels, no changes are expected, as every
-one of the introduced helpers work the exactly same as the current
-implementation:
-pw_{un,}lock*()		->  local_{un,}lock*() (ignores cpu parameter)
-pw_queue_on()  		->  queue_work_on()
-pw_flush()		->  flush_work()
-
-For PWLOCKS enabled kernels, though, pw_{un,}lock*() will use the extra
-cpu parameter to select the correct per-cpu structure to work on,
-and acquire the spinlock for that cpu.
-
-pw_queue_on() will just call the requested function in the current
-cpu, which will operate in another cpu's per-cpu object. Since the
-local_locks() become spinlock()s in PWLOCKS enabled kernels, we are
-safe doing that.
-
-pw_flush() then becomes a no-op since no work is actually scheduled on a
-remote cpu.
-
-Some minimal code rework is needed in order to make this mechanism work:
-The calls for local_{un,}lock*() on the functions that are currently
-scheduled on remote cpus need to be replaced by either pw_{un,}lock_*(),
-PWLOCKS enabled kernels they can reference a different cpu. It's also
-necessary to use a pw_struct instead of a work_struct, but it just
-contains a work struct and, in CONFIG_PWLOCKS, the target cpu.
-
-This should have almost no impact on non-CONFIG_PWLOCKS kernels: few
-this_cpu_ptr() will become per_cpu_ptr(,smp_processor_id()) on non-hotpath
-functions.
-
-On CONFIG_PWLOCKS kernels, this should avoid deadlines misses by
-removing scheduling noise.
-
 Signed-off-by: Leonardo Bras <leobras.c@gmail.com>
 Signed-off-by: Marcelo Tosatti <mtosatti@redhat.com>
----
- .../admin-guide/kernel-parameters.txt         |  10 +
- Documentation/locking/pwlocks.rst             |  76 +++++
- MAINTAINERS                                   |   7 +
- include/linux/pwlocks.h                       | 265 ++++++++++++++++++
- init/Kconfig                                  |  35 +++
- kernel/Makefile                               |   2 +
- kernel/pwlocks.c                              |  47 ++++
- 7 files changed, 442 insertions(+)
- create mode 100644 Documentation/locking/pwlocks.rst
- create mode 100644 include/linux/pwlocks.h
- create mode 100644 kernel/pwlocks.c
 
 diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
-index e75344f4e..1e1d4b726 100644
 --- a/Documentation/admin-guide/kernel-parameters.txt
 +++ b/Documentation/admin-guide/kernel-parameters.txt
-@@ -2850,6 +2850,16 @@ Kernel parameters
+@@ -2839,6 +2839,16 @@
+ 			  queues.
  
  			The format of <cpu-list> is described above.
- 
++
 +	pwlocks=	[KNL,SMP] Select a behavior on per-CPU resource sharing
 +			and remote interference mechanism on a kernel built with
 +			CONFIG_PWLOCKS.
@@ -92,13 +25,10 @@ index e75344f4e..1e1d4b726 100644
 +
 +			Selecting 1 may be interesting for systems that want
 +			to avoid interruption & context switches from IPIs.
-+
+ 
  	iucv=		[HW,NET]
  
- 	ivrs_ioapic	[HW,X86-64]
 diff --git a/Documentation/locking/pwlocks.rst b/Documentation/locking/pwlocks.rst
-new file mode 100644
-index 000000000..09f4a5417
 --- /dev/null
 +++ b/Documentation/locking/pwlocks.rst
 @@ -0,0 +1,76 @@
@@ -179,10 +109,9 @@ index 000000000..09f4a5417
 +These should only be used when accessing per-CPU data of the local CPU.
 +
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 782389bd5..ed0a9f721 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -22287,6 +22287,13 @@ S:	Maintained
+@@ -22902,6 +22902,13 @@
  F:	Documentation/devicetree/bindings/iio/magnetometer/qstcorp,qmc6308.yaml
  F:	drivers/iio/magnetometer/qmc6308.c
  
@@ -197,8 +126,6 @@ index 782389bd5..ed0a9f721 100644
  L:	linux-media@vger.kernel.org
  S:	Orphan
 diff --git a/include/linux/pwlocks.h b/include/linux/pwlocks.h
-new file mode 100644
-index 000000000..3d7962165
 --- /dev/null
 +++ b/include/linux/pwlocks.h
 @@ -0,0 +1,265 @@
@@ -468,13 +395,13 @@ index 000000000..3d7962165
 +#endif /* CONFIG_PWLOCKS */
 +#endif /* LINUX_PWLOCKS_H */
 diff --git a/init/Kconfig b/init/Kconfig
-index ad592fdf2..b8597da9e 100644
 --- a/init/Kconfig
 +++ b/init/Kconfig
-@@ -780,6 +780,41 @@ config CPU_ISOLATION
+@@ -579,6 +579,41 @@
+ 	  the "isolcpus=" boot parameter.
  
  	  Say Y if unsure.
- 
++
 +config PWLOCKS
 +	bool "Per-CPU Work locks"
 +	depends on SMP || COMPILE_TEST
@@ -509,17 +436,15 @@ index ad592fdf2..b8597da9e 100644
 +	  behavior for remote operations.
 +
 +	  Say N if unsure
-+
+ 
  source "kernel/rcu/Kconfig"
  
- config IKCONFIG
 diff --git a/kernel/Makefile b/kernel/Makefile
-index 1e1a31673..5272fa6f3 100644
 --- a/kernel/Makefile
 +++ b/kernel/Makefile
-@@ -142,6 +142,8 @@ obj-$(CONFIG_WATCH_QUEUE) += watch_queue.o
- obj-$(CONFIG_RESOURCE_KUNIT_TEST) += resource_kunit.o
+@@ -143,6 +143,8 @@
  obj-$(CONFIG_SYSCTL_KUNIT_TEST) += sysctl-test.o
+ obj-$(CONFIG_USER_NS_MAP_KUNIT_TEST) += tests/user_ns_map_kunit.o
  
 +obj-$(CONFIG_PWLOCKS) += pwlocks.o
 +
@@ -527,8 +452,6 @@ index 1e1a31673..5272fa6f3 100644
  CFLAGS_kstack_erase.o += $(call cc-option,-mgeneral-regs-only)
  obj-$(CONFIG_KSTACK_ERASE) += kstack_erase.o
 diff --git a/kernel/pwlocks.c b/kernel/pwlocks.c
-new file mode 100644
-index 000000000..1ebf5cb97
 --- /dev/null
 +++ b/kernel/pwlocks.c
 @@ -0,0 +1,47 @@
@@ -579,6 +502,3 @@ index 000000000..1ebf5cb97
 +}
 +
 +late_initcall(pwlocks_init);
--- 
-2.43.0
-

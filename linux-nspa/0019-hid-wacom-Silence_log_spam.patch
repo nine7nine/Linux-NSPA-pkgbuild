@@ -1,8 +1,12 @@
+NSPA 7.4 rebase of 0019-hid-wacom-Silence_log_spam.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/drivers/hid/wacom_sys.c b/drivers/hid/wacom_sys.c
-index 40770af..c2dab1e 100644
 --- a/drivers/hid/wacom_sys.c
 +++ b/drivers/hid/wacom_sys.c
-@@ -52,15 +52,8 @@ static void wacom_wac_queue_insert(struct hid_device *hdev,
+@@ -52,15 +52,8 @@
  				   struct kfifo_rec_ptr_2 *fifo,
  				   u8 *raw_data, int size)
  {
@@ -20,10 +24,9 @@ index 40770af..c2dab1e 100644
  	if (!kfifo_in(fifo, raw_data, size))
  		hid_warn_ratelimited(hdev, "%s: report is too large (%d)\n",
 diff --git a/drivers/hid/wacom_wac.c b/drivers/hid/wacom_wac.c
-index 8feb802..8a8dba4 100644
 --- a/drivers/hid/wacom_wac.c
 +++ b/drivers/hid/wacom_wac.c
-@@ -69,8 +69,8 @@ void wacom_idleprox_timeout(struct timer_list *list)
+@@ -69,8 +69,8 @@
  	if (!wacom_wac->hid_data.sense_state) {
  		return;
  	}

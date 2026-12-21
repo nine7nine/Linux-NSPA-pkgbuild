@@ -1,25 +1,16 @@
+NSPA 7.4 rebase of 0012-kt-rtmutex-no-rcu-lock-while-spinning.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 48f27a8ca00a7e175437c172c780d7f44c6b0bba Mon Sep 17 00:00:00 2001
 From: Sultan Alsawaf <sultan@kerneltoast.com>
 Date: Sun, 24 Apr 2022 00:55:05 -0700
 Subject: [PATCH] locking/rtmutex: Don't hog RCU read lock while optimistically
- spinning
-
-There's no reason to hold an RCU read lock the entire time while
-optimistically spinning on the rtmutex lock owner. This can needlessly
-delay RCU grace periods, slowing down anything waiting for a grace period
-to elapse.
-
- --modified/rebased to apply over 5.18-nspa
-
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
----
- 0 files changed
 
 diff --git a/kernel/locking/rtmutex.c b/kernel/locking/rtmutex.c
-index 4728631..a4446b6 100644
 --- a/kernel/locking/rtmutex.c
 +++ b/kernel/locking/rtmutex.c
-@@ -1498,11 +1498,11 @@ static bool rtmutex_spin_on_owner(struct rt_mutex_base *lock,
+@@ -1498,11 +1498,11 @@
  {
  	bool res = true;
  
@@ -35,7 +26,7 @@ index 4728631..a4446b6 100644
  		/*
  		 * Ensure that @owner is dereferenced after checking that
  		 * the lock owner still matches @owner. If that fails,
-@@ -1510,6 +1510,14 @@ static bool rtmutex_spin_on_owner(struct rt_mutex_base *lock,
+@@ -1510,6 +1510,14 @@
  		 * the rcu_read_lock() ensures the memory stays valid.
  		 */
  		barrier();
@@ -50,7 +41,7 @@ index 4728631..a4446b6 100644
  		/*
  		 * Stop spinning when:
  		 *  - the lock owner has been scheduled out
-@@ -1518,14 +1526,13 @@ static bool rtmutex_spin_on_owner(struct rt_mutex_base *lock,
+@@ -1518,14 +1526,13 @@
  		 *    for CONFIG_PREEMPT_RCU=y)
  		 *  - the VCPU on which owner runs is preempted
  		 */

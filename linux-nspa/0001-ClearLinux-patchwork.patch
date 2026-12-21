@@ -1,18 +1,12 @@
---- a/drivers/pci/pci.c
-+++ b/drivers/pci/pci.c
-@@ -60,7 +60,7 @@ struct pci_pme_device {
- 	struct pci_dev *dev;
- };
- 
--#define PME_TIMEOUT 1000 /* How long between PME checks */
-+#define PME_TIMEOUT 4000 /* How long between PME checks */
- 
- /*
-  * Following exit from Conventional Reset, devices must be ready within 1 sec
+NSPA 7.4 rebase of 0001-ClearLinux-patchwork.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
 
+
+
+diff --git a/drivers/idle/intel_idle.c b/drivers/idle/intel_idle.c
 --- a/drivers/idle/intel_idle.c
 +++ b/drivers/idle/intel_idle.c
-@@ -594,7 +594,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -610,7 +610,7 @@
  		.desc = "MWAIT 0x01",
  		.flags = MWAIT2flg(0x01) | CPUIDLE_FLAG_ALWAYS_ENABLE,
  		.exit_latency = 10,
@@ -21,7 +15,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -602,7 +602,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -618,7 +618,7 @@
  		.desc = "MWAIT 0x10",
  		.flags = MWAIT2flg(0x10) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 33,
@@ -30,7 +24,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -610,7 +610,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -626,7 +626,7 @@
  		.desc = "MWAIT 0x20",
  		.flags = MWAIT2flg(0x20) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 133,
@@ -39,7 +33,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -618,7 +618,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -634,7 +634,7 @@
  		.desc = "MWAIT 0x32",
  		.flags = MWAIT2flg(0x32) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 166,
@@ -48,7 +42,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -626,7 +626,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -642,7 +642,7 @@
  		.desc = "MWAIT 0x40",
  		.flags = MWAIT2flg(0x40) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 300,
@@ -57,7 +51,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -634,7 +634,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -650,7 +650,7 @@
  		.desc = "MWAIT 0x50",
  		.flags = MWAIT2flg(0x50) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 600,
@@ -66,7 +60,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -642,7 +642,7 @@ static struct cpuidle_state hsw_cstates[
+@@ -658,7 +658,7 @@
  		.desc = "MWAIT 0x60",
  		.flags = MWAIT2flg(0x60) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 2600,
@@ -75,7 +69,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -662,7 +662,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -678,7 +678,7 @@
  		.desc = "MWAIT 0x01",
  		.flags = MWAIT2flg(0x01) | CPUIDLE_FLAG_ALWAYS_ENABLE,
  		.exit_latency = 10,
@@ -84,7 +78,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -670,7 +670,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -686,7 +686,7 @@
  		.desc = "MWAIT 0x10",
  		.flags = MWAIT2flg(0x10) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 40,
@@ -93,7 +87,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -678,7 +678,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -694,7 +694,7 @@
  		.desc = "MWAIT 0x20",
  		.flags = MWAIT2flg(0x20) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 133,
@@ -102,7 +96,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -686,7 +686,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -702,7 +702,7 @@
  		.desc = "MWAIT 0x32",
  		.flags = MWAIT2flg(0x32) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 166,
@@ -111,7 +105,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -694,7 +694,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -710,7 +710,7 @@
  		.desc = "MWAIT 0x40",
  		.flags = MWAIT2flg(0x40) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 300,
@@ -120,7 +114,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -702,7 +702,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -718,7 +718,7 @@
  		.desc = "MWAIT 0x50",
  		.flags = MWAIT2flg(0x50) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 600,
@@ -129,7 +123,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -710,7 +710,7 @@ static struct cpuidle_state bdw_cstates[
+@@ -726,7 +726,7 @@
  		.desc = "MWAIT 0x60",
  		.flags = MWAIT2flg(0x60) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 2600,
@@ -138,7 +132,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -731,7 +731,7 @@ static struct cpuidle_state skl_cstates[
+@@ -747,7 +747,7 @@
  		.desc = "MWAIT 0x01",
  		.flags = MWAIT2flg(0x01) | CPUIDLE_FLAG_ALWAYS_ENABLE,
  		.exit_latency = 10,
@@ -147,7 +141,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -739,7 +739,7 @@ static struct cpuidle_state skl_cstates[
+@@ -755,7 +755,7 @@
  		.desc = "MWAIT 0x10",
  		.flags = MWAIT2flg(0x10) | CPUIDLE_FLAG_TLB_FLUSHED,
  		.exit_latency = 70,
@@ -156,7 +150,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -747,7 +747,7 @@ static struct cpuidle_state skl_cstates[
+@@ -763,7 +763,7 @@
  		.desc = "MWAIT 0x20",
  		.flags = MWAIT2flg(0x20) | CPUIDLE_FLAG_TLB_FLUSHED | CPUIDLE_FLAG_IBRS,
  		.exit_latency = 85,
@@ -165,7 +159,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -755,7 +755,7 @@ static struct cpuidle_state skl_cstates[
+@@ -771,7 +771,7 @@
  		.desc = "MWAIT 0x33",
  		.flags = MWAIT2flg(0x33) | CPUIDLE_FLAG_TLB_FLUSHED | CPUIDLE_FLAG_IBRS,
  		.exit_latency = 124,
@@ -174,7 +168,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -763,7 +763,7 @@ static struct cpuidle_state skl_cstates[
+@@ -779,7 +779,7 @@
  		.desc = "MWAIT 0x40",
  		.flags = MWAIT2flg(0x40) | CPUIDLE_FLAG_TLB_FLUSHED | CPUIDLE_FLAG_IBRS,
  		.exit_latency = 200,
@@ -183,7 +177,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -771,7 +771,7 @@ static struct cpuidle_state skl_cstates[
+@@ -787,7 +787,7 @@
  		.desc = "MWAIT 0x50",
  		.flags = MWAIT2flg(0x50) | CPUIDLE_FLAG_TLB_FLUSHED | CPUIDLE_FLAG_IBRS,
  		.exit_latency = 480,
@@ -192,7 +186,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -779,7 +779,7 @@ static struct cpuidle_state skl_cstates[
+@@ -795,7 +795,7 @@
  		.desc = "MWAIT 0x60",
  		.flags = MWAIT2flg(0x60) | CPUIDLE_FLAG_TLB_FLUSHED | CPUIDLE_FLAG_IBRS,
  		.exit_latency = 890,
@@ -201,7 +195,7 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-@@ -800,7 +800,7 @@ static struct cpuidle_state skx_cstates[
+@@ -816,7 +816,7 @@
  		.desc = "MWAIT 0x01",
  		.flags = MWAIT2flg(0x01) | CPUIDLE_FLAG_ALWAYS_ENABLE,
  		.exit_latency = 10,
@@ -210,10 +204,22 @@
  		.enter = intel_idle,
  		.enter_s2idle = intel_idle_s2idle, },
  	{
-
+diff --git a/drivers/pci/pci.c b/drivers/pci/pci.c
+--- a/drivers/pci/pci.c
++++ b/drivers/pci/pci.c
+@@ -65,7 +65,7 @@
+ 	struct pci_dev *dev;
+ };
+ 
+-#define PME_TIMEOUT 1000 /* How long between PME checks */
++#define PME_TIMEOUT 4000 /* How long between PME checks */
+ 
+ /*
+  * Following exit from Conventional Reset, devices must be ready within 1 sec
+diff --git a/kernel/locking/rwsem.c b/kernel/locking/rwsem.c
 --- a/kernel/locking/rwsem.c
 +++ b/kernel/locking/rwsem.c
-@@ -746,6 +746,7 @@ rwsem_spin_on_owner(struct rw_semaphore
+@@ -770,6 +770,7 @@
  	struct task_struct *new, *owner;
  	unsigned long flags, new_flags;
  	enum owner_state state;
@@ -221,7 +227,7 @@
  
  	lockdep_assert_preemption_disabled();
  
-@@ -782,7 +783,8 @@ rwsem_spin_on_owner(struct rw_semaphore
+@@ -806,7 +807,8 @@
  			break;
  		}
  
@@ -231,4 +237,3 @@
  	}
  
  	return state;
-

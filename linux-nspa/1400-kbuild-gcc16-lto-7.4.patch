@@ -1,22 +1,12 @@
-Linux-NSPA personal GCC16 LTO candidate for Linux 7.3.3 + active NSPA/RT stack.
+NSPA 7.4 rebase of 1400-kbuild-gcc16-lto-7.3.3.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
 
-Based on Andi Kleen, Martin Liska and Jiri Slaby's GCC LTO work, the CachyOS
-6.5 adaptations, and Michal Jires's Linux 6.17 WIP (857ab448d8dd).
-https://gitlab.com/mixal_iirec/linux_gcc_lto_patches
 
-Preserves strict objtool/modpost checks. No SILENCE patches or wholesale ASM
-rewrites. Includes native ELF bridges, explicit initcall ordering, native late
-version-data replacement, link-stage kernel diagnostic policy, and
-GCC-private symbol suffixes for the existing modpost callback-table exceptions.
-
-Personal Surface trial: boot, stability and runtime performance require testing
-on the target machine. Wider configuration validation is deferred.
 
 diff --git a/Documentation/kbuild/index.rst b/Documentation/kbuild/index.rst
-index f46233b..8edc9a2 100644
 --- a/Documentation/kbuild/index.rst
 +++ b/Documentation/kbuild/index.rst
-@@ -21,6 +21,7 @@ Kernel Build System
+@@ -21,6 +21,7 @@
      reproducible-builds
      gcc-plugins
      llvm
@@ -25,8 +15,6 @@ index f46233b..8edc9a2 100644
  
      bash-completion
 diff --git a/Documentation/kbuild/lto-build.rst b/Documentation/kbuild/lto-build.rst
-new file mode 100644
-index 0000000..33ebeb8
 --- /dev/null
 +++ b/Documentation/kbuild/lto-build.rst
 @@ -0,0 +1,104 @@
@@ -135,10 +123,9 @@ index 0000000..33ebeb8
 +this implementation. Each needed change must be checked against the current
 +kernel and compiler rather than imported based on patch numbering.
 diff --git a/Makefile b/Makefile
-index a8f35bd..bc5aaa0 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -523,6 +523,8 @@ KBUILD_PROCMACROLDFLAGS := $(or $(PROCMACROLDFLAGS),$(KBUILD_HOSTLDFLAGS))
+@@ -526,6 +526,8 @@
  
  # Make variables (CC, etc...)
  CPP		= $(CC) -E
@@ -147,22 +134,21 @@ index a8f35bd..bc5aaa0 100644
  ifneq ($(LLVM),)
  CC		= $(LLVM_PREFIX)clang$(LLVM_SUFFIX)
  LD		= $(LLVM_PREFIX)ld.lld$(LLVM_SUFFIX)
-@@ -1111,6 +1113,10 @@ CC_FLAGS_LTO	+= -fvisibility=hidden
- KBUILD_LDFLAGS += -mllvm -import-instr-limit=5
- endif
+@@ -1121,6 +1123,10 @@
  
-+ifdef CONFIG_LTO_GCC
-+include $(srctree)/scripts/Makefile.lto
+ # Limit inlining across translation units to reduce binary size
+ KBUILD_LDFLAGS += -mllvm -import-instr-limit=5
 +endif
 +
++ifdef CONFIG_LTO_GCC
++include $(srctree)/scripts/Makefile.lto
+ endif
+ 
  ifdef CONFIG_LTO
- KBUILD_CFLAGS	+= -fno-lto $(CC_FLAGS_LTO)
- KBUILD_AFLAGS	+= -fno-lto
 diff --git a/arch/Kconfig b/arch/Kconfig
-index 45c6577..72d2178 100644
 --- a/arch/Kconfig
 +++ b/arch/Kconfig
-@@ -832,6 +832,9 @@ config HAS_LTO_CLANG
+@@ -824,6 +824,9 @@
  	  The compiler and Kconfig options support building with Clang's
  	  LTO.
  
@@ -172,10 +158,11 @@ index 45c6577..72d2178 100644
  choice
  	prompt "Link Time Optimization (LTO)"
  	default LTO_NONE
-@@ -847,6 +850,28 @@ config LTO_NONE
+@@ -838,6 +841,28 @@
+ 	bool "None"
  	help
  	  Build the kernel normally, without Link Time Optimization (LTO).
- 
++
 +config LTO_GCC
 +	bool "GCC LTO (EXPERIMENTAL)"
 +	depends on ARCH_SUPPORTS_LTO_GCC && CC_IS_GCC && LD_IS_BFD
@@ -197,29 +184,27 @@ index 45c6577..72d2178 100644
 +	  are excluded above rather than silently changed.
 +
 +	  See Documentation/kbuild/lto-build.rst.
-+
+ 
  config LTO_CLANG_FULL
  	bool "Clang Full LTO (EXPERIMENTAL)"
- 	depends on HAS_LTO_CLANG
-@@ -900,6 +925,13 @@ config LTO_CLANG_THIN_DIST
+@@ -891,6 +916,13 @@
+ 	  crucial granular control over back-end options, enabling
  	  module-specific compiler options, and simplifies debugging.
  endchoice
- 
++
 +config LTO_CP_CLONE
 +	bool "Allow aggressive cloning for function specialization"
 +	depends on LTO_GCC
 +	help
 +	  Allow additional constant-propagation function clones. This may
 +	  increase code size. Leave disabled for the initial GCC LTO build.
-+
+ 
  config AUTOFDO_CLANG
  	bool "Enable Clang's AutoFDO build (EXPERIMENTAL)"
- 	depends on CC_IS_CLANG
 diff --git a/arch/x86/Kconfig b/arch/x86/Kconfig
-index 15fd9ec..67595a4 100644
 --- a/arch/x86/Kconfig
 +++ b/arch/x86/Kconfig
-@@ -133,6 +133,7 @@ config X86
+@@ -132,6 +132,7 @@
  	select ARCH_USES_CFI_TRAPS		if X86_64 && CFI
  	select ARCH_SUPPORTS_LTO_CLANG
  	select ARCH_SUPPORTS_LTO_CLANG_THIN
@@ -228,10 +213,9 @@ index 15fd9ec..67595a4 100644
  	select ARCH_USE_BUILTIN_BSWAP
  	select ARCH_USE_CMPXCHG_LOCKREF
 diff --git a/arch/x86/include/asm/apic.h b/arch/x86/include/asm/apic.h
-index 9cd493d..b3f681d 100644
 --- a/arch/x86/include/asm/apic.h
 +++ b/arch/x86/include/asm/apic.h
-@@ -350,7 +350,7 @@ extern struct apic *apic;
+@@ -350,7 +350,7 @@
   * of different apic driver files in the Makefile.
   */
  #define apic_driver(sym)					\
@@ -241,30 +225,25 @@ index 9cd493d..b3f681d 100644
  	__section(".apicdrivers") = { &sym }
  
 diff --git a/arch/x86/include/asm/preempt.h b/arch/x86/include/asm/preempt.h
-index fafb6f8..5ad043f 100644
 --- a/arch/x86/include/asm/preempt.h
 +++ b/arch/x86/include/asm/preempt.h
-@@ -135,13 +135,13 @@ static __always_inline bool should_resched(int preempt_offset)
+@@ -135,10 +135,10 @@
  #ifdef CONFIG_PREEMPTION
  
  extern asmlinkage void preempt_schedule(void);
 -extern asmlinkage void preempt_schedule_thunk(void);
 +extern __visible asmlinkage void preempt_schedule_thunk(void);
  
- #define preempt_schedule_dynamic_enabled	preempt_schedule_thunk
- #define preempt_schedule_dynamic_disabled	NULL
- 
  extern asmlinkage void preempt_schedule_notrace(void);
 -extern asmlinkage void preempt_schedule_notrace_thunk(void);
 +extern __visible asmlinkage void preempt_schedule_notrace_thunk(void);
  
- #define preempt_schedule_notrace_dynamic_enabled	preempt_schedule_notrace_thunk
- #define preempt_schedule_notrace_dynamic_disabled	NULL
+ #define __preempt_schedule() \
+ 	asm volatile ("call preempt_schedule_thunk" : ASM_CALL_CONSTRAINT);
 diff --git a/arch/x86/kernel/alternative.c b/arch/x86/kernel/alternative.c
-index efbc11f..d2a5610 100644
 --- a/arch/x86/kernel/alternative.c
 +++ b/arch/x86/kernel/alternative.c
-@@ -2138,10 +2138,11 @@ void __init_or_module apply_fineibt(s32 *start_retpoline, s32 *end_retpoline,
+@@ -2138,10 +2138,11 @@
   * See entry_{32,64}.S for more details.
   */
  
@@ -277,7 +256,7 @@ index efbc11f..d2a5610 100644
  "	.type		int3_selftest_asm, @function\n"
  "int3_selftest_asm:\n"
  	ANNOTATE_NOENDBR "\n"
-@@ -2156,10 +2157,11 @@ asm (
+@@ -2156,10 +2157,11 @@
  "	.popsection\n"
  );
  
@@ -290,7 +269,7 @@ index efbc11f..d2a5610 100644
  "	.type		int3_selftest_callee, @function\n"
  "int3_selftest_callee:\n"
  	ANNOTATE_NOENDBR "\n"
-@@ -2169,8 +2171,6 @@ asm (
+@@ -2169,8 +2171,6 @@
  "	.popsection\n"
  );
  
@@ -299,7 +278,7 @@ index efbc11f..d2a5610 100644
  static int __init
  int3_exception_notify(struct notifier_block *self, unsigned long val, void *data)
  {
-@@ -2195,7 +2195,6 @@ int3_exception_notify(struct notifier_block *self, unsigned long val, void *data
+@@ -2195,7 +2195,6 @@
  	return NOTIFY_STOP;
  }
  
@@ -308,10 +287,9 @@ index efbc11f..d2a5610 100644
  {
  	static __initdata struct notifier_block int3_exception_nb = {
 diff --git a/arch/x86/kernel/cpu/common.c b/arch/x86/kernel/cpu/common.c
-index edb12c0..12faec6 100644
 --- a/arch/x86/kernel/cpu/common.c
 +++ b/arch/x86/kernel/cpu/common.c
-@@ -208,7 +208,7 @@ static const struct cpu_dev default_cpu = {
+@@ -208,7 +208,7 @@
  
  static const struct cpu_dev *this_cpu = &default_cpu;
  
@@ -321,10 +299,9 @@ index edb12c0..12faec6 100644
  	/*
  	 * We need valid kernel segments for data and code in long mode too
 diff --git a/arch/x86/kernel/static_call.c b/arch/x86/kernel/static_call.c
-index bab9406..011634b 100644
 --- a/arch/x86/kernel/static_call.c
 +++ b/arch/x86/kernel/static_call.c
-@@ -63,14 +63,16 @@ static u8 __is_Jcc(u8 *insn) /* Jcc.d32 */
+@@ -63,14 +63,16 @@
  
  extern void __static_call_return(void);
  
@@ -344,10 +321,9 @@ index bab9406..011634b 100644
  static void __ref __static_call_transform(void *insn, enum insn_type type,
  					  void *func, bool modinit)
 diff --git a/arch/x86/kernel/tsc.c b/arch/x86/kernel/tsc.c
-index 723347e..93d1a1d 100644
 --- a/arch/x86/kernel/tsc.c
 +++ b/arch/x86/kernel/tsc.c
-@@ -234,7 +234,7 @@ static void __init cyc2ns_init_secondary_cpus(void)
+@@ -234,7 +234,7 @@
  /*
   * Scheduler clock - returns current time in nanosec units.
   */
@@ -357,7 +333,6 @@ index 723347e..93d1a1d 100644
  	if (static_branch_likely(&__use_tsc)) {
  		u64 tsc_now = rdtsc();
 diff --git a/arch/x86/realmode/Makefile b/arch/x86/realmode/Makefile
-index a0b491a..c26002d 100644
 --- a/arch/x86/realmode/Makefile
 +++ b/arch/x86/realmode/Makefile
 @@ -10,6 +10,7 @@
@@ -369,10 +344,9 @@ index a0b491a..c26002d 100644
  subdir- := rm
  
 diff --git a/drivers/xen/time.c b/drivers/xen/time.c
-index a2be0a4..dd98d80 100644
 --- a/drivers/xen/time.c
 +++ b/drivers/xen/time.c
-@@ -136,7 +136,7 @@ void xen_manage_runstate_time(int action)
+@@ -136,7 +136,7 @@
  }
  
  /* return true when a vcpu could run but has no real cpu to run on */
@@ -382,10 +356,9 @@ index a2be0a4..dd98d80 100644
  	return per_cpu(xen_runstate, vcpu).state == RUNSTATE_runnable;
  }
 diff --git a/include/linux/compiler.h b/include/linux/compiler.h
-index cb2f605..1b458e2 100644
 --- a/include/linux/compiler.h
 +++ b/include/linux/compiler.h
-@@ -268,9 +268,17 @@ static inline void *offset_to_ptr(const int *off)
+@@ -288,9 +288,17 @@
   * otherwise, or eliminated entirely due to lack of references that are
   * visible to the compiler.
   */
@@ -405,7 +378,6 @@ index cb2f605..1b458e2 100644
  #define __ADDRESSABLE(sym) \
  	___ADDRESSABLE(sym, __section(".discard.addressable"))
 diff --git a/include/linux/compiler_attributes.h b/include/linux/compiler_attributes.h
-index 476c4c5..6fc00d6 100644
 --- a/include/linux/compiler_attributes.h
 +++ b/include/linux/compiler_attributes.h
 @@ -220,7 +220,12 @@
@@ -434,7 +406,6 @@ index 476c4c5..6fc00d6 100644
 +
  #endif /* __LINUX_COMPILER_ATTRIBUTES_H */
 diff --git a/include/linux/export.h b/include/linux/export.h
-index a686fd0..bf3b370 100644
 --- a/include/linux/export.h
 +++ b/include/linux/export.h
 @@ -73,7 +73,7 @@
@@ -447,10 +418,9 @@ index a686fd0..bf3b370 100644
  	__GENDWARFKSYMS_EXPORT(sym)				\
  	asm(__stringify(___EXPORT_SYMBOL(sym, license, ns)))
 diff --git a/include/linux/init.h b/include/linux/init.h
-index 6326c61..41a6cda 100644
 --- a/include/linux/init.h
 +++ b/include/linux/init.h
-@@ -215,7 +215,7 @@ extern struct module __this_module;
+@@ -215,7 +215,7 @@
  	__PASTE(__,						\
  	__PASTE(__iid, id))))
  
@@ -459,7 +429,7 @@ index 6326c61..41a6cda 100644
  /*
   * With LTO, the compiler doesn't necessarily obey link order for
   * initcalls. In order to preserve the correct order, we add each
-@@ -235,8 +235,8 @@ extern struct module __this_module;
+@@ -235,8 +235,8 @@
  	__initcall_name(initstub, __iid, id)
  
  #define __define_initcall_stub(__stub, fn)			\
@@ -471,26 +441,24 @@ index 6326c61..41a6cda 100644
  		return fn();					\
  	}							\
 diff --git a/include/linux/linkage.h b/include/linux/linkage.h
-index 53fe1f4..1c1fbb6 100644
 --- a/include/linux/linkage.h
 +++ b/include/linux/linkage.h
-@@ -22,6 +22,11 @@
- #define asmlinkage CPP_ASMLINKAGE
- #endif
+@@ -20,6 +20,11 @@
  
+ #ifndef asmlinkage
+ #define asmlinkage CPP_ASMLINKAGE
++#endif
++
 +#if defined(CONFIG_LTO_GCC) && !defined(cond_syscall)
 +#define cond_syscall(x) \
 +	extern long x(void) __attribute__((alias("sys_ni_syscall"), weak));
-+#endif
-+
+ #endif
+ 
  #ifndef cond_syscall
- #define cond_syscall(x)	asm(				\
- 	".weak " __stringify(x) "\n\t"			\
 diff --git a/include/linux/static_call.h b/include/linux/static_call.h
-index 78a77a4..ab39328 100644
 --- a/include/linux/static_call.h
 +++ b/include/linux/static_call.h
-@@ -186,7 +186,7 @@ extern long __static_call_return0(void);
+@@ -186,7 +186,7 @@
  
  #define DEFINE_STATIC_CALL(name, _func)					\
  	DECLARE_STATIC_CALL(name, _func);				\
@@ -499,7 +467,7 @@ index 78a77a4..ab39328 100644
  		.func = _func,						\
  		.type = 1,						\
  	};								\
-@@ -194,7 +194,7 @@ extern long __static_call_return0(void);
+@@ -194,7 +194,7 @@
  
  #define DEFINE_STATIC_CALL_NULL(name, _func)				\
  	DECLARE_STATIC_CALL(name, _func);				\
@@ -508,7 +476,7 @@ index 78a77a4..ab39328 100644
  		.func = NULL,						\
  		.type = 1,						\
  	};								\
-@@ -202,7 +202,7 @@ extern long __static_call_return0(void);
+@@ -202,7 +202,7 @@
  
  #define DEFINE_STATIC_CALL_RET0(name, _func)				\
  	DECLARE_STATIC_CALL(name, _func);				\
@@ -517,7 +485,7 @@ index 78a77a4..ab39328 100644
  		.func = __static_call_return0,				\
  		.type = 1,						\
  	};								\
-@@ -233,21 +233,21 @@ static inline int static_call_init(void) { return 0; }
+@@ -233,21 +233,21 @@
  
  #define DEFINE_STATIC_CALL(name, _func)					\
  	DECLARE_STATIC_CALL(name, _func);				\
@@ -542,7 +510,7 @@ index 78a77a4..ab39328 100644
  		.func = __static_call_return0,				\
  	};								\
  	ARCH_DEFINE_STATIC_CALL_RET0_TRAMP(name)
-@@ -296,7 +296,7 @@ static inline long __static_call_return0(void)
+@@ -296,7 +296,7 @@
  
  #define __DEFINE_STATIC_CALL(name, _func, _func_init)			\
  	DECLARE_STATIC_CALL(name, _func);				\
@@ -552,10 +520,9 @@ index 78a77a4..ab39328 100644
  	}
  
 diff --git a/include/linux/tracepoint.h b/include/linux/tracepoint.h
-index e0d838c..ea20495 100644
 --- a/include/linux/tracepoint.h
 +++ b/include/linux/tracepoint.h
-@@ -264,7 +264,7 @@ static inline struct tracepoint *tracepoint_ptr_deref(tracepoint_ptr_t *p)
+@@ -264,7 +264,7 @@
   * tracepoint is enabled.
   */
  #define __DECLARE_TRACE_COMMON(name, proto, args, data_proto)		\
@@ -564,7 +531,7 @@ index e0d838c..ea20495 100644
  	DECLARE_STATIC_CALL(tp_func_##name, __traceiter_##name);	\
  	extern struct tracepoint __tracepoint_##name;			\
  	extern void rust_do_trace_##name(proto);			\
-@@ -366,7 +366,7 @@ static inline struct tracepoint *tracepoint_ptr_deref(tracepoint_ptr_t *p)
+@@ -366,7 +366,7 @@
  	static const char __tpstrtab_##_name[]				\
  	__section("__tracepoints_strings") = #_name;			\
  	extern struct static_call_key STATIC_CALL_KEY(tp_func_##_name);	\
@@ -573,7 +540,7 @@ index e0d838c..ea20495 100644
  	void __probestub_##_name(void *__data, proto);			\
  	struct tracepoint __tracepoint_##_name	__used			\
  	__section("__tracepoints") = {					\
-@@ -380,7 +380,7 @@ static inline struct tracepoint *tracepoint_ptr_deref(tracepoint_ptr_t *p)
+@@ -380,7 +380,7 @@
  		.ext = _ext,						\
  	};								\
  	__TRACEPOINT_ENTRY(_name);					\
@@ -583,10 +550,9 @@ index e0d838c..ea20495 100644
  		struct tracepoint_func *it_func_ptr;			\
  		void *it_func;						\
 diff --git a/init/Kconfig b/init/Kconfig
-index 575921b..2b9131b 100644
 --- a/init/Kconfig
 +++ b/init/Kconfig
-@@ -2304,6 +2304,7 @@ config PROFILING
+@@ -2107,6 +2107,7 @@
  
  config RUST
  	bool "Rust support"
@@ -595,10 +561,9 @@ index 575921b..2b9131b 100644
  	depends on RUST_IS_AVAILABLE
  	select EXTENDED_MODVERSIONS if MODVERSIONS
 diff --git a/init/Makefile b/init/Makefile
-index d6f75d8..2180014 100644
 --- a/init/Makefile
 +++ b/init/Makefile
-@@ -49,6 +49,16 @@ clean-files += utsversion-tmp.h
+@@ -49,6 +49,16 @@
  $(obj)/version.o: $(obj)/utsversion-tmp.h
  CFLAGS_version.o := -include $(obj)/utsversion-tmp.h
  
@@ -616,23 +581,21 @@ index d6f75d8..2180014 100644
  # Build version-timestamp.c with final UTS_VERSION
  #
 diff --git a/kernel/entry/common.c b/kernel/entry/common.c
-index e3d381f..9c491d1 100644
 --- a/kernel/entry/common.c
 +++ b/kernel/entry/common.c
-@@ -134,7 +134,7 @@ static inline bool arch_irqentry_exit_need_resched(void);
+@@ -134,7 +134,7 @@
  static inline bool arch_irqentry_exit_need_resched(void) { return true; }
  #endif
  
--void raw_irqentry_exit_cond_resched(void)
-+__visible void raw_irqentry_exit_cond_resched(void)
+-void irqentry_exit_cond_resched(void)
++__visible void irqentry_exit_cond_resched(void)
  {
  	if (!preempt_count()) {
  		/* Sanity check RCU and thread stack */
 diff --git a/kernel/livepatch/Kconfig b/kernel/livepatch/Kconfig
-index 4c0a9c1..1e57d26 100644
 --- a/kernel/livepatch/Kconfig
 +++ b/kernel/livepatch/Kconfig
-@@ -11,6 +11,7 @@ config LIVEPATCH
+@@ -11,6 +11,7 @@
  	depends on SYSFS
  	depends on KALLSYMS_ALL
  	depends on HAVE_LIVEPATCH
@@ -641,10 +604,9 @@ index 4c0a9c1..1e57d26 100644
  	help
  	  Say Y here if you want to support kernel live patching.
 diff --git a/kernel/softirq.c b/kernel/softirq.c
-index 5d02c36..54607ff 100644
 --- a/kernel/softirq.c
 +++ b/kernel/softirq.c
-@@ -682,7 +682,7 @@ asmlinkage __visible void __softirq_entry __do_softirq(void)
+@@ -706,7 +706,7 @@
  /**
   * irq_enter_rcu - Enter an interrupt context with RCU watching
   */
@@ -653,7 +615,7 @@ index 5d02c36..54607ff 100644
  {
  	__irq_enter_raw();
  
-@@ -770,7 +770,7 @@ static inline void __irq_exit_rcu(void)
+@@ -804,7 +804,7 @@
   *
   * Also processes softirqs if needed and possible.
   */
@@ -663,7 +625,6 @@ index 5d02c36..54607ff 100644
  	__irq_exit_rcu();
  	 /* must be last! */
 diff --git a/kernel/static_call.c b/kernel/static_call.c
-index e9c3e69..9197fe8 100644
 --- a/kernel/static_call.c
 +++ b/kernel/static_call.c
 @@ -1,7 +1,7 @@
@@ -676,10 +637,9 @@ index e9c3e69..9197fe8 100644
  	return 0;
  }
 diff --git a/kernel/trace/ftrace.c b/kernel/trace/ftrace.c
-index 164fbc0..20efa5e 100644
 --- a/kernel/trace/ftrace.c
 +++ b/kernel/trace/ftrace.c
-@@ -8604,14 +8604,14 @@ __ftrace_ops_list_func(unsigned long ip, unsigned long parent_ip,
+@@ -8636,14 +8636,14 @@
   * arch_ftrace_ops_list_func.
   */
  #if ARCH_SUPPORTS_FTRACE_OPS
@@ -697,10 +657,9 @@ index 164fbc0..20efa5e 100644
  	__ftrace_ops_list_func(ip, parent_ip, NULL, NULL);
  }
 diff --git a/kernel/utsname.c b/kernel/utsname.c
-index ebbfc57..37a0ada 100644
 --- a/kernel/utsname.c
 +++ b/kernel/utsname.c
-@@ -144,7 +144,8 @@ static struct user_namespace *utsns_owner(struct ns_common *ns)
+@@ -143,7 +143,8 @@
  	return to_uts_ns(ns)->user_ns;
  }
  
@@ -711,20 +670,18 @@ index ebbfc57..37a0ada 100644
  	.get		= utsns_get,
  	.put		= utsns_put,
 diff --git a/lib/Makefile b/lib/Makefile
-index dfab958..759001e 100644
 --- a/lib/Makefile
 +++ b/lib/Makefile
-@@ -33,6 +33,8 @@ KASAN_SANITIZE_string.o := n
+@@ -32,6 +32,8 @@
+ 
  CFLAGS_string.o += -fno-stack-protector
  endif
- 
-+CFLAGS_REMOVE_string.o += $(CC_FLAGS_LTO)
 +
++CFLAGS_REMOVE_string.o += $(CC_FLAGS_LTO)
+ 
  lib-y := ctype.o string.o vsprintf.o cmdline.o \
  	 rbtree.o radix-tree.o timerqueue.o xarray.o \
- 	 maple_tree.o idr.o extable.o irq_regs.o argv_split.o \
 diff --git a/lib/test_fortify/read_overflow-memchr.c b/lib/test_fortify/read_overflow-memchr.c
-index 2743084..acab7ec 100644
 --- a/lib/test_fortify/read_overflow-memchr.c
 +++ b/lib/test_fortify/read_overflow-memchr.c
 @@ -1,5 +1,5 @@
@@ -735,7 +692,6 @@ index 2743084..acab7ec 100644
  
  #include "test_fortify.h"
 diff --git a/lib/test_fortify/read_overflow-memcmp.c b/lib/test_fortify/read_overflow-memcmp.c
-index d5d301f..c45a845 100644
 --- a/lib/test_fortify/read_overflow-memcmp.c
 +++ b/lib/test_fortify/read_overflow-memcmp.c
 @@ -1,5 +1,5 @@
@@ -746,7 +702,6 @@ index d5d301f..c45a845 100644
  
  #include "test_fortify.h"
 diff --git a/lib/test_fortify/read_overflow2-memcmp.c b/lib/test_fortify/read_overflow2-memcmp.c
-index c6091e6..d87a168 100644
 --- a/lib/test_fortify/read_overflow2-memcmp.c
 +++ b/lib/test_fortify/read_overflow2-memcmp.c
 @@ -1,5 +1,5 @@
@@ -757,10 +712,9 @@ index c6091e6..d87a168 100644
  
  #include "test_fortify.h"
 diff --git a/scripts/Makefile.build b/scripts/Makefile.build
-index 4349108..3613798 100644
 --- a/scripts/Makefile.build
 +++ b/scripts/Makefile.build
-@@ -287,7 +287,7 @@ endif
+@@ -287,7 +287,7 @@
  
  # Built-in and composite module parts
  $(obj)/%.o: $(obj)/%.c $(recordmcount_source) FORCE
@@ -769,7 +723,7 @@ index 4349108..3613798 100644
  	$(call cmd,force_checksrc)
  
  # To make this rule robust against "Argument list too long" error,
-@@ -497,7 +497,7 @@ $(obj)/lib.a: $(lib-y) FORCE
+@@ -518,7 +518,7 @@
  	$(call if_changed,ar)
  
  quiet_cmd_ld_multi_m = LD [M]  $@
@@ -778,7 +732,7 @@ index 4349108..3613798 100644
  
  define rule_ld_multi_m
  	$(call cmd_and_savecmd,ld_multi_m)
-@@ -507,7 +507,7 @@ endef
+@@ -528,7 +528,7 @@
  $(multi-obj-m): private objtool-enabled := $(delay-objtool)
  $(multi-obj-m): private part-of-module := y
  $(multi-obj-m): %.o: %.mod FORCE
@@ -788,10 +742,9 @@ index 4349108..3613798 100644
  
  # Add intermediate targets:
 diff --git a/scripts/Makefile.lib b/scripts/Makefile.lib
-index 0a4fdd8..2faadbe 100644
 --- a/scripts/Makefile.lib
 +++ b/scripts/Makefile.lib
-@@ -213,7 +213,7 @@ objtool-args = $(objtool-args-y)					\
+@@ -213,7 +213,7 @@
  	$(if $(delay-objtool), --link)					\
  	$(if $(part-of-module), --module)
  
@@ -800,7 +753,7 @@ index 0a4fdd8..2faadbe 100644
  
  cmd_objtool = $(if $(objtool-enabled), ; $(objtool) $(objtool-args) $@)
  cmd_gen_objtooldep = $(if $(objtool-enabled), { echo ; echo '$@: $$(wildcard $(objtool))' ; } >> $(dot-target).cmd)
-@@ -248,11 +248,11 @@ endef
+@@ -248,11 +248,11 @@
  # ===========================================================================
  # These are shared by some Makefile.* files.
  
@@ -818,8 +771,6 @@ index 0a4fdd8..2faadbe 100644
  
  ifdef CONFIG_LTO_CLANG_THIN_DIST
 diff --git a/scripts/Makefile.lto b/scripts/Makefile.lto
-new file mode 100644
-index 0000000..399d1f6
 --- /dev/null
 +++ b/scripts/Makefile.lto
 @@ -0,0 +1,26 @@
@@ -850,10 +801,9 @@ index 0000000..399d1f6
 +AR = $(CROSS_COMPILE)gcc-ar
 +NM = $(CROSS_COMPILE)gcc-nm
 diff --git a/scripts/Makefile.modfinal b/scripts/Makefile.modfinal
-index 01a37ec..1b305ae 100644
 --- a/scripts/Makefile.modfinal
 +++ b/scripts/Makefile.modfinal
-@@ -23,10 +23,10 @@ GCOV_PROFILE := n
+@@ -23,10 +23,10 @@
  ccflags-remove-y := $(CC_FLAGS_CFI)
  
  %.mod.o: %.mod.c FORCE
@@ -866,7 +816,7 @@ index 01a37ec..1b305ae 100644
  
  ifneq ($(WARN_ON_UNUSED_TRACEPOINTS),)
  cmd_check_tracepoint = $(objtree)/scripts/tracepoint-update --module $<;
-@@ -34,7 +34,7 @@ endif
+@@ -34,7 +34,7 @@
  
  quiet_cmd_ld_ko_o = LD [M]  $@
        cmd_ld_ko_o =							\
@@ -875,7 +825,7 @@ index 01a37ec..1b305ae 100644
  		$(KBUILD_LDFLAGS_MODULE) $(LDFLAGS_MODULE)		\
  		-T $(objtree)/scripts/module.lds -o $@ $(filter %.o, $^)
  
-@@ -48,7 +48,7 @@ quiet_cmd_btf_ko = BTF [M] $@
+@@ -48,7 +48,7 @@
  
  # Re-generate module BTFs if either module's .ko or vmlinux changed
  %.ko: %.o %.mod.o .module-common.o $(objtree)/scripts/module.lds $(and $(CONFIG_DEBUG_INFO_BTF_MODULES),$(KBUILD_BUILTIN),$(objtree)/vmlinux) FORCE
@@ -885,10 +835,9 @@ index 01a37ec..1b305ae 100644
  	+$(if $(newer-prereqs),$(call cmd,btf_ko))
  endif
 diff --git a/scripts/Makefile.vmlinux b/scripts/Makefile.vmlinux
-index fcae1e4..b14ee6f 100644
 --- a/scripts/Makefile.vmlinux
 +++ b/scripts/Makefile.vmlinux
-@@ -10,7 +10,7 @@ include $(srctree)/scripts/Makefile.lib
+@@ -10,7 +10,7 @@
  targets :=
  
  %.o: %.c FORCE
@@ -897,7 +846,7 @@ index fcae1e4..b14ee6f 100644
  
  %.o: %.S FORCE
  	$(call if_changed_rule,as_o_S)
-@@ -64,7 +64,7 @@ ARCH_POSTLINK := $(wildcard $(srctree)/arch/$(SRCARCH)/Makefile.postlink)
+@@ -64,7 +64,7 @@
  
  # Final link of vmlinux with optional arch pass after final link
  cmd_link_vmlinux =							\
@@ -907,10 +856,9 @@ index fcae1e4..b14ee6f 100644
  
  targets += vmlinux.unstripped .vmlinux.export.o
 diff --git a/scripts/Makefile.vmlinux_o b/scripts/Makefile.vmlinux_o
-index 24a3a4f..ba614b6 100644
 --- a/scripts/Makefile.vmlinux_o
 +++ b/scripts/Makefile.vmlinux_o
-@@ -9,21 +9,22 @@ include $(srctree)/scripts/Kbuild.include
+@@ -9,11 +9,12 @@
  # for objtool
  include $(srctree)/scripts/Makefile.lib
  
@@ -924,9 +872,7 @@ index 24a3a4f..ba614b6 100644
  	$(PYTHON3) $(srctree)/scripts/jobserver-exec \
  	$(PERL) $(real-prereqs) > $@
  
- .tmp_initcalls.lds: $(srctree)/scripts/generate_initcall_order.pl \
- 		vmlinux.a $(KBUILD_VMLINUX_LIBS) FORCE
- 	+$(call if_changed,gen_initcalls_lds)
+@@ -23,7 +24,7 @@
  
  targets := .tmp_initcalls.lds
  
@@ -935,7 +881,7 @@ index 24a3a4f..ba614b6 100644
  initcalls-lds := .tmp_initcalls.lds
  endif
  
-@@ -59,7 +60,7 @@ vmlinux-o-ld-args-$(CONFIG_BUILTIN_MODULE_RANGES)	+= -Map=$@.map
+@@ -59,7 +60,7 @@
  
  quiet_cmd_ld_vmlinux.o = LD      $@
        cmd_ld_vmlinux.o = \
@@ -944,7 +890,7 @@ index 24a3a4f..ba614b6 100644
  	$(vmlinux-o-ld-args-y) \
  	$(addprefix -T , $(initcalls-lds)) \
  	--whole-archive vmlinux.a --no-whole-archive \
-@@ -76,7 +77,7 @@ endef
+@@ -76,7 +77,7 @@
  
  
  vmlinux.o: $(initcalls-lds) vmlinux.a $(KBUILD_VMLINUX_LIBS) FORCE
@@ -954,8 +900,6 @@ index 24a3a4f..ba614b6 100644
  targets += vmlinux.o
  
 diff --git a/scripts/gcc-ld b/scripts/gcc-ld
-new file mode 100755
-index 0000000..80aa43c
 --- /dev/null
 +++ b/scripts/gcc-ld
 @@ -0,0 +1,49 @@
@@ -1009,10 +953,9 @@ index 0000000..80aa43c
 +if __name__ == "__main__":
 +    main()
 diff --git a/scripts/generate_initcall_order.pl b/scripts/generate_initcall_order.pl
-index 1a88d3f..ea8ab16 100755
 --- a/scripts/generate_initcall_order.pl
 +++ b/scripts/generate_initcall_order.pl
-@@ -13,6 +13,8 @@ use POSIX ":sys_wait_h";
+@@ -13,6 +13,8 @@
  
  my $nm = $ENV{'NM'} || die "$0: ERROR: NM not set?";
  my $objtree = $ENV{'objtree'} || '.';
@@ -1021,7 +964,7 @@ index 1a88d3f..ea8ab16 100755
  
  ## currently active child processes
  my $jobs = {};		# child process pid -> file handle
-@@ -119,7 +121,7 @@ sub find_initcalls {
+@@ -119,7 +121,7 @@
  
  		# look for an initcall
  		my ($module, $counter, $line, $symbol) = $_ =~
@@ -1031,7 +974,6 @@ index 1a88d3f..ea8ab16 100755
  		if (!defined($module)) {
  			$module = ''
 diff --git a/scripts/link-vmlinux.sh b/scripts/link-vmlinux.sh
-index ab0b812..85e1195 100755
 --- a/scripts/link-vmlinux.sh
 +++ b/scripts/link-vmlinux.sh
 @@ -29,9 +29,10 @@
@@ -1048,7 +990,7 @@ index ab0b812..85e1195 100755
  
  is_enabled() {
  	grep -q "^$1=y" include/config/auto.conf
-@@ -60,7 +61,7 @@ vmlinux_link()
+@@ -60,7 +61,7 @@
  	# skip output file argument
  	shift
  
@@ -1057,7 +999,7 @@ index ab0b812..85e1195 100755
  	   is_enabled CONFIG_KLP_BUILD; then
  		# Use vmlinux.o instead of performing the slow LTO link again.
  		objs=vmlinux.o
-@@ -84,7 +85,7 @@ vmlinux_link()
+@@ -84,7 +85,7 @@
  		ldlibs="-lutil -lrt -lpthread"
  	else
  		wl=
@@ -1067,10 +1009,9 @@ index ab0b812..85e1195 100755
  		ldlibs=
  	fi
 diff --git a/scripts/mod/modpost.c b/scripts/mod/modpost.c
-index 75374c6..0e80afe 100644
 --- a/scripts/mod/modpost.c
 +++ b/scripts/mod/modpost.c
-@@ -972,10 +972,12 @@ static int secref_whitelist(const char *fromsec, const char *fromsym,
+@@ -972,10 +972,12 @@
  	    strstarts(fromsym, "__param_ops_"))
  		return 0;
  

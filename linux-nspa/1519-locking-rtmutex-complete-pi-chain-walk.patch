@@ -1,57 +1,14 @@
+NSPA 7.4 rebase of 1519-locking-rtmutex-complete-pi-chain-walk.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From: Mathieu Desnoyers <mathieu.desnoyers@efficios.com>
 Date: Thu, 17 Dec 2026 13:42:47 -0500
 Subject: [PATCH v4 4/8] locking/rtmutex: Do not stop the chain walk at an owner whose top waiter changed
-Message-ID: <20261217184253.949709-5-mathieu.desnoyers@efficios.com>
-
-rt_mutex_adjust_prio_chain() stops the walk at an owner when the top
-waiter of the previous lock is not the owner's top pi waiter. The check
-assumes that the owner's priority does not depend on this waiter. But
-the walk can have just lowered this waiter below another pi waiter. The
-owner's priority then dropped, and the walk stops anyway.
-
-For example, O and M are SCHED_OTHER tasks. A task points to the lock
-it waits on, and a lock points to its owner:
-
-    W (FIFO 50) -> L3 -> M -> L2 -> O
-                         ^
-                         |
-    Z (FIFO 20) -> L1 ---+
-
-M and O run at 50, the priority of W.
-
-Then another task sets W to SCHED_OTHER with sched_setscheduler(). The
-walk from W gives M the priority of Z, 20. W is still the top waiter of
-L3, but Z is now the top pi waiter of M. So the walk stops at M. O
-keeps running at 50 instead of 20 until it releases L2.
-
-A waiter which times out hits the same check one owner later.
-remove_waiter() lowers the first owner itself, then starts the walk
-there with no top waiter. So on a chain of three owners, the walk can
-stop at the second one.
-
-Fix this by removing the check. At the same owner, the next check still
-stops the walk when the owner's waiter on the next lock already has the
-owner's priority. With deadlock detection on, that check stops only the
-requeueing, like the removed check.
-
-The top_waiter_moves and top_waiter_moves_timeout cases of
-futex_lock_pi_inherit fail without this patch and pass with it, with
-and without PREEMPT_RT.
-
-The Sashiko AI review of a series on SCHED_DEADLINE found this bug.
-
-Fixes: 23f78d4a03c5 ("[PATCH] pi-futex: rt mutex core")
 Signed-off-by: Mathieu Desnoyers <mathieu.desnoyers@efficios.com>
-Cc: stable@vger.kernel.org
 Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
 Link: https://lore.kernel.org/all/20261217184253.949709-5-mathieu.desnoyers@efficios.com/
-
-[NSPA: refresh the existing PI selftest to v4, include the two matching
-chain-walk cases, drop obsolete PI-support skips per upstream review,
-and mark unused signal parameters. Retain the existing
-0012 spin/RCU adaptation and the other selected runtime PI fixes.]
 Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
----
+
 diff --git a/kernel/locking/rtmutex.c b/kernel/locking/rtmutex.c
 --- a/kernel/locking/rtmutex.c
 +++ b/kernel/locking/rtmutex.c
@@ -59,12 +16,7 @@ diff --git a/kernel/locking/rtmutex.c b/kernel/locking/rtmutex.c
  	 * Drop out, when the task has no waiters. Note,
  	 * top_waiter can be NULL, when we are in the deboosting
  	 * mode!
-+	 *
-+	 * Do not stop when top_waiter is not the top pi waiter of @task.
-+	 * The requeue [11] can have just moved it below another pi waiter,
-+	 * and then the priority of @task dropped. The check below handles
-+	 * the case where the priority of @task did not change.
- 	 */
+-	 */
 -	if (top_waiter) {
 -		if (!task_has_pi_waiters(task))
 -			goto out_unlock_pi;
@@ -81,6 +33,12 @@ diff --git a/kernel/locking/rtmutex.c b/kernel/locking/rtmutex.c
 -				requeue = false;
 -		}
 -	}
++	 *
++	 * Do not stop when top_waiter is not the top pi waiter of @task.
++	 * The requeue [11] can have just moved it below another pi waiter,
++	 * and then the priority of @task dropped. The check below handles
++	 * the case where the priority of @task did not change.
++	 */
 +	if (top_waiter && !task_has_pi_waiters(task))
 +		goto out_unlock_pi;
  

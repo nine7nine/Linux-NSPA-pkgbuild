@@ -1,29 +1,16 @@
+NSPA 7.4 rebase of 0041-sched-fair-Dont_force_smt_balancing_when_CPU_has_spare.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 68a15ef01803c252261ebb47d86dfc1f2c68ae1e Mon Sep 17 00:00:00 2001
 From: Tim Chen <tim.c.chen@linux.intel.com>
 Date: Fri, 6 Oct 2023 15:58:56 -0700
 Subject: [PATCH] sched/fair: Don't force smt balancing when CPU has spare
- capacity
-
-Currently group_smt_balance is picked whenever there are more
-than two tasks on a core with two SMT.  However, the utilization
-of those tasks may be low and do not warrant a task
-migration to a CPU of lower priority.
-
-Adjust sched group clssification and sibling_imbalance()
-to reflect this consideration.  Use sibling_imbalance() to
-compute imbalance in calculate_imbalance() for the group_smt_balance
-case.
-
 Signed-off-by: Tim Chen <tim.c.chen@linux.intel.com>
 
----
- 0 files changed
-
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 7e7c757..cd4077d 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -11952,14 +11952,15 @@ group_type group_classify(unsigned int imbalance_pct,
+@@ -11949,14 +11949,15 @@
  	if (sgs->group_asym_packing)
  		return group_asym_packing;
  
@@ -44,19 +31,19 @@ index 7e7c757..cd4077d 100644
  
  	return group_has_spare;
  }
-@@ -12063,6 +12064,11 @@ static inline long sibling_imbalance(struct lb_env *env,
- 	if (!env->idle || !busiest->sum_nr_running)
- 		return 0;
+@@ -12058,6 +12059,11 @@
+ 	long imbalance;
  
+ 	if (!env->idle || !busiest->sum_nr_running)
++		return 0;
++
 +	/* Do not pull tasks off preferred group with spare capacity */
 +	if (busiest->group_type == group_has_spare &&
 +	    sched_asym_prefer(READ_ONCE(sds->busiest->asym_prefer_cpu), env->dst_cpu))
-+		return 0;
-+
- 	ncores_busiest = sds->busiest->cores;
- 	ncores_local = sds->local->cores;
+ 		return 0;
  
-@@ -13042,13 +13048,6 @@ static inline void calculate_imbalance(struct lb_env *env, struct sd_lb_stats *s
+ 	ncores_busiest = sds->busiest->cores;
+@@ -13056,13 +13062,6 @@
  		return;
  	}
  

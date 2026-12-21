@@ -1,14 +1,11 @@
+NSPA 7.4 rebase of 1308-pwlocks-document-execution-and-lifetime-contracts.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From: jordan Johnston <johnstonljordan@gmail.com>
 Date: Sat, 19 Dec 2026 02:00:00 -0500
 Subject: [PATCH] pwlocks: clarify mode selection, callback context and drain ordering
-
-Document numeric boot parameters, RT IRQ semantics, CPU pinning and
-failed trylocks. Describe inline callback context and hotplug/lifetime
-requirements. Correct stale SLUB and folio worker-only comments.
-No locking behavior or new subsystem conversion is introduced.
-
 Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
----
+
 diff --git a/Documentation/locking/pwlocks.rst b/Documentation/locking/pwlocks.rst
 --- a/Documentation/locking/pwlocks.rst
 +++ b/Documentation/locking/pwlocks.rst
@@ -107,45 +104,10 @@ diff --git a/Documentation/locking/pwlocks.rst b/Documentation/locking/pwlocks.r
 +and may contend with the target CPU. Measure both caller latency and target
 +CPU noise when extending this interface.
 +
-diff --git a/mm/slub.c b/mm/slub.c
---- a/mm/slub.c
-+++ b/mm/slub.c
-@@ -3050,8 +3050,8 @@
- }
- 
- /*
-- * Caller needs to make sure migration is disabled in order to fully flush
-- * single cpu's sheaves
-+ * The caller serializes flushes and protects the target CPU against hotplug.
-+ * With PW locks the target's sheaves may be flushed from another CPU.
-  *
-  * must not be called from an irq
-  *
-@@ -4072,7 +4072,7 @@
- /*
-  * Flush percpu sheaves
-  *
-- * Called from CPU work handler with migration disabled.
-+ * Called as bound work or synchronously by a PW drain for the recorded CPU.
-  */
- static void flush_cpu_sheaves(struct work_struct *w)
- {
-@@ -4180,8 +4180,9 @@
- 		/*
- 		 * we don't check if rcu_free sheaf exists - racing
- 		 * __kfree_rcu_sheaf() might have just removed it.
--		 * by executing flush_rcu_sheaf() on the cpu we make
--		 * sure the __kfree_rcu_sheaf() finished its call_rcu()
-+		 * The sheaf lock orders against __kfree_rcu_sheaf(), which
-+		 * publishes call_rcu() or deferred work before unlocking.
-+		 * deferred_work_barrier() precedes this flush.
- 		 */
- 
- 		INIT_PW(&sfw->pw, flush_rcu_sheaf, cpu);
 diff --git a/mm/folio.c b/mm/folio.c
 --- a/mm/folio.c
 +++ b/mm/folio.c
-@@ -768,10 +768,9 @@
+@@ -771,10 +771,9 @@
  }
  
  /*
@@ -159,3 +121,38 @@ diff --git a/mm/folio.c b/mm/folio.c
   */
  static void lru_add_mm_drain(int cpu)
  {
+diff --git a/mm/slub.c b/mm/slub.c
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -3081,8 +3081,8 @@
+ }
+ 
+ /*
+- * Caller needs to make sure migration is disabled in order to fully flush
+- * single cpu's sheaves
++ * The caller serializes flushes and protects the target CPU against hotplug.
++ * With PW locks the target's sheaves may be flushed from another CPU.
+  *
+  * must not be called from an irq
+  *
+@@ -4103,7 +4103,7 @@
+ /*
+  * Flush percpu sheaves
+  *
+- * Called from CPU work handler with migration disabled.
++ * Called as bound work or synchronously by a PW drain for the recorded CPU.
+  */
+ static void flush_cpu_sheaves(struct work_struct *w)
+ {
+@@ -4211,8 +4211,9 @@
+ 		/*
+ 		 * we don't check if rcu_free sheaf exists - racing
+ 		 * __kfree_rcu_sheaf() might have just removed it.
+-		 * by executing flush_rcu_sheaf() on the cpu we make
+-		 * sure the __kfree_rcu_sheaf() finished its call_rcu()
++		 * The sheaf lock orders against __kfree_rcu_sheaf(), which
++		 * publishes call_rcu() or deferred work before unlocking.
++		 * deferred_work_barrier() precedes this flush.
+ 		 */
+ 
+ 		INIT_PW(&sfw->pw, flush_rcu_sheaf, cpu);

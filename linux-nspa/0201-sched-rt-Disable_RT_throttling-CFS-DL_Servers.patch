@@ -1,8 +1,12 @@
+NSPA 7.4 rebase of 0201-sched-rt-Disable_RT_throttling-CFS-DL_Servers.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/kernel/sched/rt.c b/kernel/sched/rt.c
-index 85303ad..26916c6 100644
 --- a/kernel/sched/rt.c
 +++ b/kernel/sched/rt.c
-@@ -19,9 +19,9 @@ int sysctl_sched_rt_period = 1000000;
+@@ -19,9 +19,9 @@
  
  /*
   * part of the period that we allow rt tasks to run in us.

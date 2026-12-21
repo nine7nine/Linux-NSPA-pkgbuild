@@ -1,59 +1,17 @@
+NSPA 7.4 rebase of 1119-mm-compaction-Skip_all_non-migratable_pages_during_scan.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From c0948adcde79b54535eb0ed57e1ec40c7b86fd30 Mon Sep 17 00:00:00 2001
 From: Khalid Aziz <khalid.aziz@oracle.com>
 Date: Wed, 10 May 2023 16:43:40 -0600
 Subject: [PATCH] mm, compaction: Skip all non-migratable pages during scan
-
-Pages pinned in memory through extra refcounts can not be migrated.
-Currently as isolate_migratepages_block() scans pages for
-compaction, it skips any pinned anonymous pages. All non-migratable
-pages should be skipped and not just the anonymous pinned pages.
-This patch adds a check for extra refcounts on a page to determine
-if the page can be migrated.  This was seen as a real issue on a
-customer workload where a large number of pages were pinned by vfio
-on the host and any attempts to allocate hugepages resulted in
-significant amount of cpu time spent in either direct compaction or
-in kcompactd scanning vfio pinned pages over and over again that can
-not be migrated. These are the changes in relevant stats with this
-patch for a test run of this scenario:
-
-				Before			After
-compact_migrate_scanned		329,798,858		370,984,387
-compact_free_scanned		40,478,406		25,843,262
-compact_isolated		135,470,452		777,235
-pgmigrate_success		544,255			507,325
-pgmigrate_fail			134,616,282		47
-kcompactd CPU time		5:12.81			0:12.28
-
-Before the patch, large number of pages were isolated but most of
-them failed to migrate.
-
------------------------------
-Upstream status of this patch
------------------------------
-
-This is the v4 patch that was sent upstream but has not been
-accepted yet. mapcount field for folios is in need of overhaul in
-upstream kernel. David Hildenbrand had started the work upstream to
-fix inconsistencies in how mapcount is used across the kernel but
-that work seems to have stalled. In the mean time we need a fix for
-this issue in UEK8 since it affects OCI. This patch uses code
-similar to other places in the kernel to determine if a page is
-pinned or not and is a good working fix for now until we have
-mapcount sorted out in upstream.
-
-Orabug: 35261880
-
 Signed-off-by: Khalid Aziz <khalid.aziz@oracle.com>
-Suggested-by: Steve Sistare <steven.sistare@oracle.com>
 Reviewed-by: Anthony Yznaga <anthony.yznaga@oracle.com>
----
- 0 files changed
 
 diff --git a/include/linux/migrate.h b/include/linux/migrate.h
-index 78424b3..546233a 100644
 --- a/include/linux/migrate.h
 +++ b/include/linux/migrate.h
-@@ -109,6 +109,22 @@ static inline void softleaf_entry_wait_on_locked(softleaf_t entry, spinlock_t *p
+@@ -109,6 +109,22 @@
  
  #endif /* CONFIG_MIGRATION */
  
@@ -77,10 +35,9 @@ index 78424b3..546233a 100644
  int migrate_misplaced_folio_prepare(struct folio *folio,
  		struct vm_area_struct *vma, int node);
 diff --git a/mm/compaction.c b/mm/compaction.c
-index a049415..02656d5 100644
 --- a/mm/compaction.c
 +++ b/mm/compaction.c
-@@ -808,6 +808,42 @@ static bool too_many_isolated(struct compact_control *cc)
+@@ -808,6 +808,42 @@
  	return too_many;
  }
  
@@ -123,7 +80,7 @@ index a049415..02656d5 100644
  /**
   * skip_isolation_on_order() - determine when to skip folio isolation based on
   *			       folio order and compaction target order
-@@ -1094,12 +1130,12 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
+@@ -1094,12 +1130,12 @@
  			goto isolate_fail;
  
  		/*

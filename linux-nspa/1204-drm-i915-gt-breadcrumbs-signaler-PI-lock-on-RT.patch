@@ -1,40 +1,13 @@
+NSPA 7.4 rebase of 1204-drm-i915-gt-breadcrumbs-signaler-PI-lock-on-RT.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From: i915-rt-audit
 Subject: [PATCH] drm/i915/gt: fix breadcrumb signaler livelock on PREEMPT_RT
 
-intel_context_remove_breadcrumbs() busy-waits for any in-flight
-signal_irq_work() to finish walking b->signalers:
-
-    while (atomic_read(&b->signaler_active))
-            cpu_relax();
-
-On PREEMPT_RT signal_irq_work() runs in the threaded irq_work kthread
-(low SCHED_FIFO) because it takes sleeping locks, while
-intel_context_remove_breadcrumbs() runs from the execlists submission
-tasklet inside the i915 threaded IRQ handler (higher SCHED_FIFO). If the
-IRQ thread preempts the irq_work after atomic_inc() but before
-atomic_dec() and then spins in cpu_relax(), the lower-priority irq_work
-can never run the matching atomic_dec(): cpu_relax() does not yield to a
-lower-priority task on the same CPU. With RT throttling disabled this is
-an unbounded priority-inversion livelock - the i915 IRQ thread wedges,
-the pending pipe vblank is never serviced, and the display freezes.
-
-Replace the open-coded atomic busy-wait with a spinlock barrier:
-signal_irq_work() holds b->signaler_active_sync across the walk, and the
-waiter takes and releases it. On RT the rtmutex hands priority
-inheritance to the irq_work kthread so it makes progress; on !RT it is a
-plain spinlock barrier. The lock follows the same discipline already used
-for ce->signal_lock in these two functions (plain spin_lock() in
-signal_irq_work(), spin_lock_irqsave() in
-intel_context_remove_breadcrumbs()).
-
-Based on the intel-gfx discussion between Maarten Lankhorst and Sebastian
-Andrzej Siewior (signaler_active_sync / spin_is_locked).
----
 diff --git a/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c b/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c
-index a2b4139..d13c6dd 100644
 --- a/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c
 +++ b/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c
-@@ -209,7 +209,7 @@ static void signal_irq_work(struct irq_work *work)
+@@ -209,7 +209,7 @@
  		intel_breadcrumbs_disarm_irq(b);
  
  	rcu_read_lock();
@@ -43,7 +16,7 @@ index a2b4139..d13c6dd 100644
  	list_for_each_entry_rcu(ce, &b->signalers, signal_link) {
  		struct i915_request *rq;
  
-@@ -245,7 +245,7 @@ static void signal_irq_work(struct irq_work *work)
+@@ -245,7 +245,7 @@
  				i915_request_put(rq);
  		}
  	}
@@ -52,7 +25,7 @@ index a2b4139..d13c6dd 100644
  	rcu_read_unlock();
  
  	llist_for_each_safe(signal, sn, signal) {
-@@ -286,6 +286,7 @@ intel_breadcrumbs_create(struct intel_engine_cs *irq_engine)
+@@ -286,6 +286,7 @@
  	kref_init(&b->ref);
  
  	spin_lock_init(&b->signalers_lock);
@@ -60,7 +33,7 @@ index a2b4139..d13c6dd 100644
  	INIT_LIST_HEAD(&b->signalers);
  	init_llist_head(&b->signaled_requests);
  
-@@ -487,8 +488,10 @@ void intel_context_remove_breadcrumbs(struct intel_context *ce,
+@@ -487,8 +488,10 @@
  	if (release)
  		intel_context_put(ce);
  
@@ -74,10 +47,9 @@ index a2b4139..d13c6dd 100644
  
  static void print_signals(struct intel_breadcrumbs *b, struct drm_printer *p)
 diff --git a/drivers/gpu/drm/i915/gt/intel_breadcrumbs_types.h b/drivers/gpu/drm/i915/gt/intel_breadcrumbs_types.h
-index bdf09fd..d071f4f 100644
 --- a/drivers/gpu/drm/i915/gt/intel_breadcrumbs_types.h
 +++ b/drivers/gpu/drm/i915/gt/intel_breadcrumbs_types.h
-@@ -39,7 +39,7 @@ struct intel_breadcrumbs {
+@@ -39,7 +39,7 @@
  	spinlock_t signalers_lock; /* protects the list of signalers */
  	struct list_head signalers;
  	struct llist_head signaled_requests;

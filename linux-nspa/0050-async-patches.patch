@@ -1,5 +1,9 @@
+NSPA 7.4 rebase of 0050-async-patches.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/drivers/base/base.h b/drivers/base/base.h
-index a5b7abc..ece49ab 100644
 --- a/drivers/base/base.h
 +++ b/drivers/base/base.h
 @@ -10,6 +10,7 @@
@@ -10,7 +14,7 @@ index a5b7abc..ece49ab 100644
  #include <linux/notifier.h>
  
  /**
-@@ -101,6 +102,8 @@ struct driver_private {
+@@ -103,6 +104,8 @@
   * @async_driver: pointer to device driver awaiting probe via async_probe
   * @deferred_probe_reason: capture the -EPROBE_DEFER message emitted with
   *			   dev_err_probe() for later retrieval via debugfs
@@ -19,7 +23,7 @@ index a5b7abc..ece49ab 100644
   * @device: pointer back to the struct device that this structure is
   *	    associated with.
   * @dead: This device is currently either in the process of or has been
-@@ -118,8 +121,10 @@ struct device_private {
+@@ -120,8 +123,10 @@
  	struct list_head deferred_probe;
  	const struct device_driver *async_driver;
  	char *deferred_probe_reason;
@@ -32,7 +36,6 @@ index a5b7abc..ece49ab 100644
  #define to_device_private_parent(obj)	\
  	container_of(obj, struct device_private, knode_parent)
 diff --git a/drivers/base/core.c b/drivers/base/core.c
-index 4c0c373..c72d863 100644
 --- a/drivers/base/core.c
 +++ b/drivers/base/core.c
 @@ -9,6 +9,7 @@
@@ -43,7 +46,7 @@ index 4c0c373..c72d863 100644
  #include <linux/blkdev.h>
  #include <linux/cleanup.h>
  #include <linux/cpufreq.h>
-@@ -4869,18 +4870,156 @@ out:
+@@ -4871,17 +4872,155 @@
  	return error;
  }
  
@@ -175,7 +178,7 @@ index 4c0c373..c72d863 100644
  	device_block_probing();
  
  	cpufreq_suspend();
- 
++
 +	/*
 +	 * Find devices which can shut down asynchronously, and move them from
 +	 * the devices list onto the async list in reverse order.
@@ -197,11 +200,10 @@ index 4c0c373..c72d863 100644
 +	wait_for_async = !list_empty(&async_list);
 +	list_for_each_entry_safe(dev, tmp, &async_list, kobj.entry)
 +		queue_device_async_shutdown(dev);
-+
+ 
  	spin_lock(&devices_kset->list_lock);
  	/*
- 	 * Walk the devices list backward, shutting down each in turn.
-@@ -4896,7 +5035,7 @@ void device_shutdown(void)
+@@ -4898,7 +5037,7 @@
  		 * prevent it from being freed because parent's
  		 * lock is to be held
  		 */
@@ -210,7 +212,7 @@ index 4c0c373..c72d863 100644
  		get_device(dev);
  		/*
  		 * Make sure the device is off the kset list, in the
-@@ -4905,40 +5044,21 @@ void device_shutdown(void)
+@@ -4907,40 +5046,21 @@
  		list_del_init(&dev->kobj.entry);
  		spin_unlock(&devices_kset->list_lock);
  
@@ -263,10 +265,9 @@ index 4c0c373..c72d863 100644
  
  /*
 diff --git a/drivers/nvme/host/pci.c b/drivers/nvme/host/pci.c
-index 77317e5..9d78d4d 100644
 --- a/drivers/nvme/host/pci.c
 +++ b/drivers/nvme/host/pci.c
-@@ -4317,6 +4317,7 @@ static struct pci_driver nvme_driver = {
+@@ -4587,6 +4587,7 @@
  	.shutdown	= nvme_shutdown,
  	.driver		= {
  		.probe_type	= PROBE_PREFER_ASYNCHRONOUS,
@@ -275,10 +276,9 @@ index 77317e5..9d78d4d 100644
  		.pm		= &nvme_dev_pm_ops,
  #endif
 diff --git a/include/linux/device/driver.h b/include/linux/device/driver.h
-index 768a133..b50ad30 100644
 --- a/include/linux/device/driver.h
 +++ b/include/linux/device/driver.h
-@@ -58,6 +58,7 @@ enum probe_type {
+@@ -58,6 +58,7 @@
   * @mod_name:	Used for built-in modules.
   * @suppress_bind_attrs: Disables bind/unbind via sysfs.
   * @probe_type:	Type of the probe (synchronous or asynchronous) to use.
@@ -286,7 +286,7 @@ index 768a133..b50ad30 100644
   * @of_match_table: The open firmware table.
   * @acpi_match_table: The ACPI match table.
   * @probe:	Called to query the existence of a specific device,
-@@ -106,6 +107,7 @@ struct device_driver {
+@@ -106,6 +107,7 @@
  
  	bool suppress_bind_attrs;	/* disables bind/unbind via sysfs */
  	enum probe_type probe_type;

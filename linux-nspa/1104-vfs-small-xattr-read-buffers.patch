@@ -1,21 +1,16 @@
+NSPA 7.4 rebase of 1104-vfs-small-xattr-read-buffers.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From: jordan Johnston <johnstonljordan@gmail.com>
 Date: Sat, 19 Dec 2026 02:00:00 -0500
 Subject: [PATCH] xattr: use bounded temporary buffers for small reads and lists
-
-Avoid temporary heap allocations for getxattr and listxattr requests of
-up to 128 bytes. Keep zero-sized queries null and retain the existing
-large-buffer allocation, size caps, callbacks and error handling.
-The get buffer remains zeroed; neither buffer escapes its function.
-
-Add boundary, fault, missing/empty-value and list-buffer regression tests.
-
 Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
----
+
 diff --git a/fs/xattr.c b/fs/xattr.c
 --- a/fs/xattr.c
 +++ b/fs/xattr.c
 @@ -790,6 +790,7 @@
- do_getxattr(struct mnt_idmap *idmap, struct dentry *d,
+ do_getxattr(const struct mnt_idmap *idmap, struct dentry *d,
  	struct kernel_xattr_ctx *ctx)
  {
 +	char value_onstack[128] __aligned(sizeof(long)) = {};

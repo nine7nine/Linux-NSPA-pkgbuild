@@ -1,5 +1,9 @@
+NSPA 7.4 rebase of 1116-kt-pm-suspend_patches.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
 diff --git a/drivers/base/power/main.c b/drivers/base/power/main.c
-index e130da4..63d4b7b 100644
 --- a/drivers/base/power/main.c
 +++ b/drivers/base/power/main.c
 @@ -33,6 +33,7 @@
@@ -10,7 +14,7 @@ index e130da4..63d4b7b 100644
  #include <linux/devfreq.h>
  #include <linux/thermal.h>
  #include <linux/timer.h>
-@@ -954,6 +955,7 @@ void dpm_resume_noirq(pm_message_t state)
+@@ -957,6 +958,7 @@
  
  	resume_device_irqs();
  	device_wakeup_disarm_wake_irqs();
@@ -18,7 +22,7 @@ index e130da4..63d4b7b 100644
  }
  
  static void async_resume_early(void *data, async_cookie_t cookie);
-@@ -1663,6 +1665,7 @@ int dpm_suspend_noirq(pm_message_t state)
+@@ -1680,6 +1682,7 @@
  {
  	int ret;
  
@@ -27,10 +31,9 @@ index e130da4..63d4b7b 100644
  	suspend_device_irqs();
  
 diff --git a/drivers/base/power/wakeup.c b/drivers/base/power/wakeup.c
-index 80b497d..b9ec3a6 100644
 --- a/drivers/base/power/wakeup.c
 +++ b/drivers/base/power/wakeup.c
-@@ -894,8 +894,8 @@ EXPORT_SYMBOL_GPL(pm_wakeup_pending);
+@@ -894,8 +894,8 @@
  
  void pm_system_wakeup(void)
  {
@@ -42,10 +45,9 @@ index 80b497d..b9ec3a6 100644
  EXPORT_SYMBOL_GPL(pm_system_wakeup);
  
 diff --git a/kernel/irq/chip.c b/kernel/irq/chip.c
-index de754db..c550750 100644
 --- a/kernel/irq/chip.c
 +++ b/kernel/irq/chip.c
-@@ -484,21 +484,25 @@ static bool irq_can_handle_pm(struct irq_desc *desc)
+@@ -484,21 +484,25 @@
  	const struct cpumask *aff;
  
  	/*
@@ -79,10 +81,9 @@ index de754db..c550750 100644
  	/* Check whether the interrupt is polled on another CPU */
  	if (unlikely(desc->istate & IRQS_POLL_INPROGRESS)) {
 diff --git a/kernel/irq/handle.c b/kernel/irq/handle.c
-index b7d5282..9822d9c 100644
 --- a/kernel/irq/handle.c
 +++ b/kernel/irq/handle.c
-@@ -189,6 +189,7 @@ irqreturn_t __handle_irq_event_percpu(struct irq_desc *desc)
+@@ -189,6 +189,7 @@
  	struct irqaction *action;
  
  	for_each_action_of_desc(desc, action) {
@@ -90,7 +91,7 @@ index b7d5282..9822d9c 100644
  		irqreturn_t res;
  
  		/*
-@@ -211,7 +212,8 @@ irqreturn_t __handle_irq_event_percpu(struct irq_desc *desc)
+@@ -211,7 +212,8 @@
  
  		trace_irq_handler_exit(irq, action, res);
  
@@ -101,10 +102,9 @@ index b7d5282..9822d9c 100644
  			local_irq_disable();
  
 diff --git a/kernel/irq/internals.h b/kernel/irq/internals.h
-index 0ce21dd..4b3e486 100644
 --- a/kernel/irq/internals.h
 +++ b/kernel/irq/internals.h
-@@ -300,10 +300,12 @@ static inline bool irq_is_nmi(struct irq_desc *desc)
+@@ -303,10 +303,12 @@
  }
  
  #ifdef CONFIG_PM_SLEEP
@@ -118,13 +118,13 @@ index 0ce21dd..4b3e486 100644
  static inline void
  irq_pm_install_action(struct irq_desc *desc, struct irqaction *action) { }
 diff --git a/kernel/irq/pm.c b/kernel/irq/pm.c
-index 99ff654..7b48b78 100644
 --- a/kernel/irq/pm.c
 +++ b/kernel/irq/pm.c
-@@ -13,6 +13,19 @@
+@@ -12,6 +12,19 @@
+ #include <linux/syscore_ops.h>
  
  #include "internals.h"
- 
++
 +static bool pm_in_suspend;
 +
 +bool irq_pm_check_wakeup(struct irq_desc *desc)
@@ -137,11 +137,10 @@ index 99ff654..7b48b78 100644
 +		pm_system_irq_wakeup(irq_desc_get_irq(desc));
 +	return false;
 +}
-+
+ 
  void irq_pm_handle_wakeup(struct irq_desc *desc)
  {
- 	irqd_clear(&desc->irq_data, IRQD_WAKEUP_ARMED);
-@@ -228,8 +241,20 @@ static struct syscore irq_pm_syscore = {
+@@ -228,8 +241,20 @@
  	.ops = &irq_pm_syscore_ops,
  };
  
@@ -163,10 +162,9 @@ index 99ff654..7b48b78 100644
  	return 0;
  }
 diff --git a/kernel/power/process.c b/kernel/power/process.c
-index dc0dfc3..06d3ad6 100644
 --- a/kernel/power/process.c
 +++ b/kernel/power/process.c
-@@ -63,14 +63,14 @@ static int try_to_freeze_tasks(bool user_only)
+@@ -63,13 +63,13 @@
  			todo += wq_busy;
  		}
  
@@ -177,14 +175,13 @@ index dc0dfc3..06d3ad6 100644
  			wakeup = true;
  			break;
  		}
- 
++
 +		if (!todo || time_after(jiffies, end_time))
 +			break;
-+
+ 
  		/*
  		 * We need to retry, but first give the freezing tasks some
- 		 * time to enter the refrigerator.  Start with an initial
-@@ -108,7 +108,7 @@ static int try_to_freeze_tasks(bool user_only)
+@@ -108,7 +108,7 @@
  			what, elapsed_msecs / 1000, elapsed_msecs % 1000);
  	}
  
@@ -193,7 +190,7 @@ index dc0dfc3..06d3ad6 100644
  }
  
  /**
-@@ -132,7 +132,6 @@ int freeze_processes(void)
+@@ -132,7 +132,6 @@
  	if (!pm_freezing)
  		static_branch_inc(&freezer_active);
  
@@ -202,10 +199,9 @@ index dc0dfc3..06d3ad6 100644
  	error = try_to_freeze_tasks(true);
  	if (!error)
 diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
-index 57c4426..8a436d5 100644
 --- a/kernel/power/suspend.c
 +++ b/kernel/power/suspend.c
-@@ -591,6 +591,7 @@ static int enter_state(suspend_state_t state)
+@@ -595,6 +595,7 @@
  	if (!mutex_trylock(&system_transition_mutex))
  		return -EBUSY;
  
@@ -214,10 +210,9 @@ index 57c4426..8a436d5 100644
  		s2idle_begin();
  
 diff --git a/kernel/time/tick-common.c b/kernel/time/tick-common.c
-index 6a9198a..6fa364f 100644
 --- a/kernel/time/tick-common.c
 +++ b/kernel/time/tick-common.c
-@@ -505,7 +505,7 @@ void tick_resume(void)
+@@ -505,7 +505,7 @@
  #ifdef CONFIG_SUSPEND
  static DEFINE_RAW_SPINLOCK(tick_freeze_lock);
  static DEFINE_WAIT_OVERRIDE_MAP(tick_freeze_map, LD_WAIT_SLEEP);
@@ -226,7 +221,7 @@ index 6a9198a..6fa364f 100644
  
  /**
   * tick_freeze - Suspend the local tick and (possibly) timekeeping.
-@@ -518,10 +518,17 @@ static unsigned int tick_freeze_depth;
+@@ -518,10 +518,17 @@
   */
  void tick_freeze(void)
  {
@@ -246,7 +241,7 @@ index 6a9198a..6fa364f 100644
  		trace_suspend_resume(TPS("timekeeping_freeze"),
  				     smp_processor_id(), true);
  		/*
-@@ -558,9 +565,10 @@ void tick_freeze(void)
+@@ -558,9 +565,10 @@
   */
  void tick_unfreeze(void)
  {
@@ -258,14 +253,15 @@ index 6a9198a..6fa364f 100644
  		/*
  		 * Similar to tick_freeze(). On resumption the first CPU may
  		 * acquire uncontended sleeping locks while other CPUs block on
-@@ -578,8 +586,10 @@ void tick_unfreeze(void)
+@@ -578,8 +586,10 @@
  		touch_softlockup_watchdog();
  		tick_resume_local();
  	}
+-
+-	tick_freeze_depth--;
 +	if (tick_do_timer_cpu == TICK_DO_TIMER_NONE)
 +		tick_do_timer_cpu = cpu;
- 
--	tick_freeze_depth--;
++
 +	tick_frozen_mask &= ~BIT(cpu);
  
  	raw_spin_unlock(&tick_freeze_lock);

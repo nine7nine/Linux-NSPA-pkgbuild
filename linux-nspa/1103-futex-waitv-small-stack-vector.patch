@@ -1,16 +1,11 @@
+NSPA 7.4 rebase of 1103-futex-waitv-small-stack-vector.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From: jordan Johnston <johnstonljordan@gmail.com>
 Date: Sat, 19 Dec 2026 02:00:00 -0500
 Subject: [PATCH] futex: use a bounded stack vector for small synchronous waits
-
-Avoid the temporary vector allocation for one- and two-entry futex_waitv
-calls. Keep the vector zeroed and retain heap allocation for larger waits.
-The synchronous wait path removes all queued waiters before returning.
-
-Exercise both sides of the threshold, private/shared keys, parse faults,
-timeouts, signals and concurrent wakeups in a standalone selftest.
-
 Signed-off-by: jordan Johnston <johnstonljordan@gmail.com>
----
+
 diff --git a/kernel/futex/syscalls.c b/kernel/futex/syscalls.c
 --- a/kernel/futex/syscalls.c
 +++ b/kernel/futex/syscalls.c
@@ -56,17 +51,6 @@ diff --git a/tools/testing/selftests/futex/functional/Makefile b/tools/testing/s
  	futex_numa \
  	robust_list \
  	futex_lock_pi_exiting \
-diff --git a/tools/testing/selftests/futex/functional/run.sh b/tools/testing/selftests/futex/functional/run.sh
---- a/tools/testing/selftests/futex/functional/run.sh
-+++ b/tools/testing/selftests/futex/functional/run.sh
-@@ -45,6 +45,7 @@
- 
- echo
- ./futex_waitv
-+./futex_waitv_buffer_test
- 
- echo
- ./futex_priv_hash
 diff --git a/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c b/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c
 --- /dev/null
 +++ b/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c
@@ -238,3 +222,14 @@ diff --git a/tools/testing/selftests/futex/functional/futex_waitv_buffer_test.c 
 +	       failures);
 +	return failures ? 1 : 0;
 +}
+diff --git a/tools/testing/selftests/futex/functional/run.sh b/tools/testing/selftests/futex/functional/run.sh
+--- a/tools/testing/selftests/futex/functional/run.sh
++++ b/tools/testing/selftests/futex/functional/run.sh
+@@ -45,6 +45,7 @@
+ 
+ echo
+ ./futex_waitv
++./futex_waitv_buffer_test
+ 
+ echo
+ ./futex_priv_hash

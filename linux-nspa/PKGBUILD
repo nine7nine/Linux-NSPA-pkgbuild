@@ -73,9 +73,9 @@ _tickrate=full
 _vmx_hack=${_config_Surface7:+y}
 
 pkgbase=linux-nspa
-pkgver=7.3.9
+pkgver=7.4
 pkgdesc='Linux-NSPA: PREEMPT_RT_FULL kernel with a twist'
-pkgrel=2
+pkgrel=1
 arch=('x86_64' 'x86_64_v3')
 _srcname=linux-${pkgver}
 url="https://github.com/nine7nine/Linux-NSPA"
@@ -107,8 +107,8 @@ makedepends=(
   'zstd'
 )
 source=(
-  "https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/${_srcname}.tar.xz"
-  "0000-patch-7.3-rt2.patch"
+  "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/snapshot/${_srcname}.tar.gz"
+  "0000-nspa-7.4-rt-i915.patch"
   "config"
   "config_surface7"
   "auto-cpu-optimization.sh"
@@ -122,7 +122,7 @@ source=(
   "0022-kt-vm-mm_optimizations.patch"
   "0019-hid-wacom-Silence_log_spam.patch"
   "0024-Kernel_tuning-CONFIG_NSPA.patch"
-  "0030-Microsoft_Surface_Support-7.3.patch"
+  "0030-Microsoft_Surface_Support-7.4.patch"
   "0041-sched-fair-Dont_force_smt_balancing_when_CPU_has_spare.patch"
   "0050-async-patches.patch"
   "0053-Kcompressd-Unofficial-v0.5.patch"
@@ -161,21 +161,12 @@ source=(
   "1305-pwlocks-fix-the-locking-mode-before-the-first-pw_loc.patch"
   "1306-pwlocks-preserve-context-pinning-and-hotplug-serialization.patch"
   "1307-mm-memcg-drain-stock-with-pwlocks.patch"
-  "1400-kbuild-gcc16-lto-7.3.3.patch"
-  "1501-mm-sched-correctness-fixes.patch"
+  "1400-kbuild-gcc16-lto-7.4.patch"
   "1502-sched-fair-avoid-repeat-load-balance-scans.patch"
   "1503-locking-rtmutex-pi-fixes-and-tests.patch"
   "1504-sched-rt-reduce-spurious-push-ipis.patch"
   "1505-x86-mm-preemptible-kernel-tlb-waits.patch"
-  "1507-mm-memcg-fallback-and-oom-fixes.patch"
   "1510-mm-vmalloc-reject-irq-context.patch"
-  "1511-sched-affinity-hotplug-fix.patch"
-  "1512-workqueue-correctness-fixes.patch"
-  "1513-mm-tlb-data-integrity-fixes.patch"
-  "1514-drm-i915-readonly-userptr-fix.patch"
-  "1516-mm-kvfree-rcu-refill-deadlock-fix.patch"
-  "1517-sched-pelt-delayed-wakeup-fix.patch"
-  "1518-cpuset-housekeeping-mask-lifetime-fix.patch"
   "1103-futex-waitv-small-stack-vector.patch"
   "1104-vfs-small-xattr-read-buffers.patch"
   "1308-pwlocks-document-execution-and-lifetime-contracts.patch"
@@ -402,6 +393,10 @@ prepare() {
                        --enable LTO_NONE
     fi
 
+    # Android Binder is unused on this package; 7.4 requires Rust for it.
+    scripts/config --disable ANDROID_BINDER_IPC --disable ANDROID_BINDER_IPC_RUST \
+                   --disable ANDROID_BINDERFS
+
     echo "Applying default config..."
     make olddefconfig || return 1
     if [[ $(scripts/config --state PREEMPT_RT) != y ]]; then
@@ -559,77 +554,70 @@ for _p in "${pkgname[@]}"; do
 done
 
 
-sha256sums=('0b4e36affa68dcfe85fee4575e1760060fbf5d47b1794d63f9509c1a5dcc34ae'
-            'da30567f7f49a4eefad56f3be17c905ddb7edb124b1e8f46464c94be21ad4b8f'
-            '7e3f22f28d7043a865f750860748d85e64baddc559556b86bf54e53d11bf042b'
-            'af30835ecec5152ce5edae3741a3b5766f35d340d8f4e9854858ef41fa4a3e7a'
-            '5767507043e03fec956de5e3e502d9ac2f5720b79b7f43424d9a549e73ad95e6'
-            '5a49d7244410a25c013e30ba0fb8f304c52aa732474407091042a3d29455ec60'
-            '41358649d583a629def7253555a68b0e5bbcaef50af43a8ea739c3bb49ea8c7f'
-            '36928ee323a84d8eb75460619b8e2b6493ea6e03f438c0820f73aa79a58cf9b2'
-            '05616703ad898f967b7055bdc6dc6c5aab33257005c2ef9d87d55af15c12927b'
-            '811b14f69133ba3198d8af887b5609f8c3939f7ed30dda23e9155de9752605c9'
-            '9c2dee249ba6fd79eb8d8142a4591e6a64d88d44d2bf49d486499f70c31b5bf3'
-            '03ec2d6e504cc5777eb13e057ad99e0b765bfb928f7aa78d78636ad3e2da91c6'
-            '4507394cdde5e4944a1ab89579aeecc4c432e0e644f61ad8f0921a9f055c0d46'
-            '0e7722c31d0eeabebeeb77e2218fff089828c344c3a2aa39f79417e2367e4e0a'
-            '390270f78c8781db4966f0bdfe8a41ef0e1c43d479308d9ec57a4e604bdac7ed'
-            '97cab216e394da91881f92a6ef270da86ac41e5e02469a901f5e869d867a3dba'
-            '1b15db1cfd50d1f812a6ddbaf07f06e9489af3ba7c726f1cb404dde9ab74e15c'
-            '82420b1cd9495ea3c85ea7b0781e759041f099915fca8f4e27073d01a675eb6b'
-            '723676db64f2d0e885bcc892a3895c5355f3eb323ec485c858d92ae59e88d5cc'
-            '4ece2726d928128a1301447150a02434bcb9f091d19579e541fc64ec406d097c'
-            '2c9f387ca68eb896430cd445bf81acd6354fe5b3a5447c679ce03bb3cdd54898'
-            '88620fb4c05734f0da4e2ea7098d40ff8bdafe2485ab449085da769550ae18b6'
-            'cc6e3237f7f4ba1f29d3e2c400a97d75ed4c12292b27a417cd0c365e0c5cc7fa'
-            '9d3d1a967e986a0ff9d5f21215b4626688876a7e61368f121db4ac4c7c3bb0bb'
-            '54a003b4ab10d2bd9b4c4f2cf1399e11e77c187c605790242cfcd83b4f7ba374'
-            '1da45ef515f540733b2bdcb2649c153ac75932bde2dbb7c77f7ebcc5608cde50'
-            'e41d8a575ebd2b5daaae4f23bb88484aab78ced7e64bb97db21b5c9985277c4f'
-            '8042b568a2ec2af1050dc6bd16eb18751129458791970f579c906cc8b2ad7649'
-            '864f200b9118dcf0a5954c4b6a0cfd0831f57e4529f4ae9ea6e252116482f917'
-            'c1f8a7cd2eb63e1dc1a4c1e35618cf8c8e34714e0634d91c293f70a4335b7122'
-            'a2b2db8f98c0982861f0baba976adce68c6c14a84924bdfee11b93c6ba6f5197'
-            '6f175cb93f55d043deaa5257acf2889b3135a4730aa14f24f60e3757101b7fba'
-            'd75fdd487921ac7ceeeaf385d952a9376b872da8829c4f3c07e6833b58c59029'
-            '899f036e85640d3aa07a255bdf256231363cb16461f099540b39e01c8eb689c3'
-            '278c471cab12b68bcd9544803da6aecfd406a550a88c7558219df46561091904'
-            '969fb6e096746b54d14ec2b8c23ba27b3c0597dd06bfefcdb3cffea0b0c689f7'
-            '5fa2643830601077d48fc741be66abf3dbf801f506b82993b8c6b3a9c717cde8'
-            '334c2f33a8d242139a0150904ff2c150d4c72986e26d09e81d5bba16637c4faa'
-            '099d811aadba5d96fc445e48b83fc5ab29d9814d4d39d89632e83f55dcf59901'
-            'c877faccb100af4d06c0e0814282166a35da885b0e15d98a1e550165688e68b9'
-            'adec9b792c956b585eec8140f988312ddcb5775f7b52c617c9cdf9d98067101e'
-            '5f196128aef24d9cd656b49b0db4d6810bc5b14956cad32ae4b8d45717cf1b5e'
-            '047a20035a7414299d572c64fb2f9371de3e3622151fadae10475572829f15dd'
-            '5d725ba0f818b3c006b2053ac51b9405a35266a226d953e37684528390a20bfb'
-            'a68e24641848ef3c06c2486016ef70e4a8bfe45104249e5dd5f1164a877c7c63'
-            '072a6aac3f4a9b320fb6930845ce947cd9a9ae663879b3b0a472180173b26ca4'
-            '457c40b341080b268081e0aaab7ca858c5513bc152723473406783df76e4b786'
-            'c785ed811876b4f08921ab09a00469acc130943d2bf1a1a9f5fdfedf638f8c2e'
-            '10add5e6bc5626c9e7a95c852b674d680e688241785920a736eb1e8258bb85f1'
-            '4a46af6d19bac6b0aec2ce7c126db10cd812916333c335593c6c9318ca12b425'
-            'cf45ae0997017a54863bb659442987a2446440f390f19f21d17883a478669d53'
-            'b9951dd48b72c48ff86170c8a23689f446b2c08f9abc9ffe1f53dceaeae07a4d'
-            '86f9c93be7d6e2b9f5f150c13a764f135fc14cc8f2f3584173d7ab8e6c9d0768'
-            '10962543be0fa26c5f586f466bf81de0ae4b4c9aa45b54172472c1b67cbea2b1'
-            '419aa67a5f80d8669cc7ac53ffc97fd4468ec654777baff427ee201f53b77c11'
-            '8dfc6f05897b8264108aa23c2eb7c8463c745de20a762b5e5f2776fab7c43e5c'
-            '658ff9c960a94c9990cef8538483010c08eccf00bfa41021314f0771ac0a6e7f'
-            '986f711c848b2c10a742136f2ff4d15cbe25d0ffd69c1481e568d00ee4409f1b'
-            'd664967ddccf938b074edf866b43bd8d12a544922217608a272eaf895c34061e'
-            'f7fb75544bf08c9f7c011b3052cd4a3147869eb54449b7bf8add65ea1a717122'
-            '6ac016aba11781242e17e231084af6b1e07f4f1dce40f67476e65f5382d02459'
-            '581e79ad3f778a9aa8f191f5d207f386406ef356f6927ddf1041467633d9eeb1'
-            '6343a9b2c5c72d841b648ff4ffd72565ecc6af0dac96b84e00c7e9279529961c'
-            '6f906320464f578f947ac254588cc793b874384af81e3644c2821847767a1a57'
-            '3b29fddfd62b5952ff97eedd05f96bce0f518546297d8e3a7c4678a268b17415'
-            '4eaa3bc618887421070904adbd1bca5270ff44d5042fc1f128a6c7732c5feb7f'
-            '3f0178124eb694bd33149572f64741b66932d91f05b3d889d1ce2c589755b10f'
-            'dc4ad2eda1a7262db926e45da08a6ed9f75ab86653e9a24d82333f50ac7b00cd'
-            '0cb4a5443efe05997a4cc35c1f76b694ceb5ab41f6bff6b36707c9282ea2b8bc'
-            '48350a2b0dad2a07a9bdc4420543acf1d38ba99ef71bbe805caf6287ff1b8062'
-            'c85cd648b2a2d85c17d19f8f7b194e81dfa36108c6830c2c607d4ecf14d638cf'
-            'ccc9c421d79df8b02e2146c62e315806a01aa341418ae7a5252a92e8f9845b84'
-            '30ba8f747739e8d50b98f978ec95caa3b7994baa04368d20aa5a637645d02283'
-            'fde70259bd70bab48abf8e16c1f5d585c7ea4e9df63889df3570931b184dbbda')
+sha256sums=(
+  '4e74abad1357a91c265a5ee549d31bb04f79cd80da05d01ab74a490b8e848470'
+  '8378ad97eb5df3d9afe48a470aa99f729e2dd6cf2b9b96c12811e449c1b9d265'
+  'db9487056e7c0e066deed3597ff305cfc307c71ea65814b37d6edefd7417c92c'
+  'fff3f607b40525da90af7953d538d86254530d9ec53179b217862c48376b21a1'
+  '5767507043e03fec956de5e3e502d9ac2f5720b79b7f43424d9a549e73ad95e6'
+  '66e063b7bd696f3a7642eebab93bdd121679339650e5f609926502998bf4b521'
+  'a9f50b534943fe0e361b1be8681735c065ce159a865fc92eb78082d78bd4d7cf'
+  '8c6cbdd5f0475e87d5939d5053854e26d1a3f0f1c82a46258a89056a058168e3'
+  'a1faa538d412201ec6eb672e2dfebed09ead14ee417edadc9dbeb27f0a1d1927'
+  '17d6066b9287721c642f6c82ea3cae8aabf116cd0cc3c07ddb7e2eeaadc78dee'
+  '1087d3d7e7106ca9c64e10459c14f57456e4d180dbd027b55524e09e8f25c66e'
+  '5da01f217bf816d5b066175df4955251ec84aab3e5c0dd465791755acc7ff93d'
+  '6dc0428e8ecd93b2073716c74a8b8665daad0895c6722d29e04c9258f694f15c'
+  '74243a202f5ed4846480d309c6438da7a4a593bfb837dd45ec9294c56da9a5f4'
+  '388d949610b88bf175dc1b266e2d1c4c00c229c653c33950751ff59643a8a653'
+  '27f5c32b5c79eaedb9ca65c8f8d0d84f356d10dc6d1390003199b3391ef042ea'
+  'eff85f068ae05f315355e38f3f9ab222e82122b8235f511a20c23007ed423af9'
+  'ae78fa69cdd234eda9cc24cf333f985f94ecf4d8eb60f8fa9390157c361c6508'
+  '840c28b847a94583e6f0e3390bd488853f24f75d496034e801c20cb26987d519'
+  '12e214c47d5e695fabe75545ab463392b782904701648911a3619b8b4e5981f8'
+  '0e0505e2a3e0e22b87c17a3ed1b8aec6f6f93b5b8248d4e7f6e492d932f89236'
+  '30f0d804cc1b38ebfa99879230e369c804fd9e4543fc604b87929c2c569774e8'
+  'dfc63bed13f1ffaa89d8cfe822f9c268a9d59146725082f310a061e0194a97e7'
+  'e986bc2bac1ce72367dcf50b62dfeb146e32cab2b5e96e9115af8bf87f0cbe77'
+  '0ef5b0f1160423483f679162a0699d04791a7adfb9cad805dd6d5d397a0cac13'
+  '64ff328110b9864b1ea469729d7365103336e39149460eb4eff5ce690c2cc8d5'
+  '5e41537a7e2de231f21a35ec6f57ce70d2de68a9c2ca4009ff076737769b346b'
+  'd4850b0408bc2d741b53218e40bdb0567d86c162925a87a0da9de2a5841bdbcb'
+  '099526f9442ea58d8784b6cb81531c96c98bc95dae733347321f226636fb29ce'
+  'f41a30d9bdb6e070eec6a836fd7f5d2b06ee3dab1609f1ebd1595e9fec66c764'
+  '0635d6ca0386a459b39eb65b7046e6c5bd9a9905341e50c397cedc73e155faeb'
+  '529aae5909e79b85580f073f541c5c21d0446a43fe60771ffee53d00cdeb7415'
+  '1ac303a8d2d7003dccbd6e6f388c29d6421b1239b8b3160a37c10b6134598a3d'
+  '36b23504506bce7a2359ebc182d518b95d0ad06fd67aab047a41209c99d86c16'
+  '20356de8de4d970c53dace10ceb8144ab816e81d988c0db59bcb2ede8239bb07'
+  '51c76d6d720d73b86f32e66e2e0d5b5ecf68e78e192f0de6266bcad5c5970475'
+  '4e16dec94121050660ee5f1f627c831a1797f769af96adfe7f46a82ff13499ab'
+  '6b1ba633806f08630519ec919ac89fee69efceb193d7e9b041bdb151055fa521'
+  '14992987de37ea4653ff45cac6838b6387176170a5f86247f6e02e28270ccca5'
+  '2710741b3ed6ed4414b424ee3c9ba154ddb87fad38903c8f5a4e5a3d17930091'
+  '74ebf3a626bddf6a189c06612402044eeb157bf7a82fe1fb7ab401a0259bfc52'
+  '33ca6154b09d7e72434a563cc49fd03235ae7cc8754f2ad893a0e71e9b258415'
+  '26bb30ba0a1edbb9f0fbb73259bde00abd15fa415917abad84c71539f3aa1bc0'
+  'b8ca9f5366c4951fffe37d52c44de5ebf30c0cf3b1905a4897031e7675257b3d'
+  '7e6bc824c7a44833774b821b364f82e822bd7fa3442ba54eabb821f0702ce415'
+  '5de94460ba458f4b90e951fd3f2e3cbf918cfbd33d1f633d968ffe1f4f563cbb'
+  '81e943e353daf1874b78e0175c4a43221ca892364b4daac769c4cafa21a7296f'
+  '825ed81efdfdbbd6508951698edc3371b05c72dd6eaf06e452533f73c2a04b7b'
+  '7b4ce249ac5ac5a81fee459066f7a55f7232f1ed3cd4e7f56a762b7ef527c1d4'
+  '4d433bcffefb44f48c7c902a02c3237dd895faea352e73639552477e11a39073'
+  'bacad60798882427a2f00d94766c962681328c5ca705bf40228660e2c001e461'
+  '83a309efd9bc66529843c0c46c4754bf79a910f3d026b6c87a6e3d161e1f28af'
+  'ba60bb0015c01ce0029a046b28a20956c64a4fbb50ce4b35db2cb8c2a0aeb888'
+  'd16961d54150cf22894d4e16484fdcf70ec027cde9bacd373bc3770cf7b72a1f'
+  'd5e7865a2907b6daa25e21e653e1ac4ff1eb6beeb8d49105373d440ce05dcf75'
+  '0dfeedb137420230cfa8f4dfef62bc1634fb26c08bb33c4070ef9f6d12347bc0'
+  '7dc561403b66aec47fda6b263670590ebdff059c21ba3031c10e6b61c5a0b20e'
+  '89941fc804ae14ed160826a84476e7d679a5002d8db6c28d7d6504a335d3d70d'
+  'b895ecd0784bf64ae92a83e15173ac87196df6d43f8d8021bdfd0a910a7eedb0'
+  '61a936094bcbba04f40163811d9954bcd4303848a82eed049f60f766d23a3b32'
+  '418fa5b117bd8387b8b670217a9ffbdcf69d4521e7614ffd077ddd455c4917f0'
+  '4c33b21b57e053a97bc4e17702641ec86d54f01fd0b7bb5723d8355edd29d5e6'
+  '13f3b59f2602bc16aa49d504eadcfd5e05c98e495a2bc6d41fe243d7bb1663d7'
+  '1720c471da881e619a6c08bb84741cf46a18577d3ac29dc13a26a52f7e50f4b2'
+  '0c9a28234c643214fd33b601a5d6d56a1b051309074fd63aa25c5d4736cd171e'
+)

@@ -1,5 +1,11 @@
---- a/drivers/misc/ntsync.c	2026-04-12 21:29:04.095467451 -0500
-+++ b/drivers/misc/ntsync.c	2026-04-12 21:30:34.087180713 -0500
+NSPA 7.4 rebase of 1001-ntsync-preempt-rt-lock-hardening.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
+diff --git a/drivers/misc/ntsync.c b/drivers/misc/ntsync.c
+--- a/drivers/misc/ntsync.c
++++ b/drivers/misc/ntsync.c
 @@ -13,8 +13,8 @@
  #include <linux/ktime.h>
  #include <linux/miscdevice.h>
@@ -10,7 +16,7 @@
  #include <linux/sched.h>
  #include <linux/sched/signal.h>
  #include <linux/slab.h>
-@@ -43,7 +43,7 @@
+@@ -44,7 +44,7 @@
   */
  
  struct ntsync_obj {
@@ -19,7 +25,7 @@
  	int dev_locked;
  
  	enum ntsync_type type;
-@@ -129,7 +129,7 @@
+@@ -130,7 +130,7 @@
  	 * operations, and operations on an object that is involved in a
  	 * wait-for-all.
  	 */
@@ -28,7 +34,7 @@
  
  	struct file *file;
  };
-@@ -151,22 +151,22 @@
+@@ -152,22 +152,22 @@
  {
  	lockdep_assert_held(&dev->wait_all_lock);
  	lockdep_assert(obj->dev == dev);
@@ -55,7 +61,7 @@
  }
  
  static void obj_lock(struct ntsync_obj *obj)
-@@ -174,27 +174,27 @@
+@@ -175,27 +175,27 @@
  	struct ntsync_device *dev = obj->dev;
  
  	for (;;) {
@@ -90,7 +96,7 @@
  }
  
  static bool ntsync_lock_obj(struct ntsync_device *dev, struct ntsync_obj *obj)
-@@ -205,7 +205,7 @@
+@@ -206,7 +206,7 @@
  	all = atomic_read(&obj->all_hint);
  	if (unlikely(all)) {
  		obj_unlock(obj);
@@ -99,7 +105,7 @@
  		dev_lock_obj(dev, obj);
  	}
  
-@@ -216,7 +216,7 @@
+@@ -217,7 +217,7 @@
  {
  	if (all) {
  		dev_unlock_obj(dev, obj);
@@ -108,7 +114,7 @@
  	} else {
  		obj_unlock(obj);
  	}
-@@ -711,7 +711,7 @@
+@@ -712,7 +712,7 @@
  	obj->type = type;
  	obj->dev = dev;
  	get_file(dev->file);
@@ -117,7 +123,7 @@
  	INIT_LIST_HEAD(&obj->any_waiters);
  	INIT_LIST_HEAD(&obj->all_waiters);
  	atomic_set(&obj->all_hint, 0);
-@@ -1042,7 +1042,7 @@
+@@ -1048,7 +1048,7 @@
  
  	/* queue ourselves */
  
@@ -126,7 +132,7 @@
  
  	for (i = 0; i < args.count; i++) {
  		struct ntsync_q_entry *entry = &q->entries[i];
-@@ -1070,7 +1070,7 @@
+@@ -1076,7 +1076,7 @@
  
  	try_wake_all(dev, q, NULL);
  
@@ -135,7 +141,7 @@
  
  	/*
  	 * Check if the alert event is signaled, making sure to do so only
-@@ -1093,7 +1093,7 @@
+@@ -1099,7 +1099,7 @@
  
  	/* and finally, unqueue */
  
@@ -144,7 +150,7 @@
  
  	for (i = 0; i < args.count; i++) {
  		struct ntsync_q_entry *entry = &q->entries[i];
-@@ -1110,7 +1110,7 @@
+@@ -1116,7 +1116,7 @@
  		put_obj(obj);
  	}
  
@@ -153,7 +159,7 @@
  
  	if (args.alert) {
  		struct ntsync_q_entry *entry = &q->entries[args.count];
-@@ -1149,7 +1149,7 @@
+@@ -1155,7 +1155,7 @@
  	if (!dev)
  		return -ENOMEM;
  

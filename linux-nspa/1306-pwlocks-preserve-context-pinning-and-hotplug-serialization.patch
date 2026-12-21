@@ -1,19 +1,8 @@
+NSPA 7.4 rebase of 1306-pwlocks-preserve-context-pinning-and-hotplug-serialization.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 Subject: [PATCH] pwlocks: preserve trylock context, pinning and CPU-offline serialization
 
-The local SLUB try-flush path must release its migration/preemption pin,
-while explicit-CPU drains must only unlock the target spinlock. Keep the
-SLUB KUnit hook and assert the actual target lock in both cases.
-
-Retain local_trylock() refusal in NMI/hardirq context on PREEMPT_RT.
-Correct the !PWLOCKS lockdep assertion to address the current CPU instance.
-
-Remote LRU and mlock drains run synchronously and no longer inherit the
-workqueue CPU-teardown ordering. Serialize the offline drains with the
-same locks when remote locking is active; retain the existing lockless
-CPU-dead path for local-lock/workqueue mode. Do not add CPU-hotplug read
-locking to lru_add_drain_all(), whose WQ dependency forbids it.
-
----
 diff --git a/include/linux/pwlocks.h b/include/linux/pwlocks.h
 --- a/include/linux/pwlocks.h
 +++ b/include/linux/pwlocks.h
@@ -95,10 +84,67 @@ diff --git a/include/linux/pwlocks.h b/include/linux/pwlocks.h
  } while (0)
  
  #define pw_queue_on(c, wq, pw)							\
+diff --git a/mm/folio.c b/mm/folio.c
+--- a/mm/folio.c
++++ b/mm/folio.c
+@@ -694,6 +694,16 @@
+ 	folio_activate_drain(cpu);
+ }
+ 
++/* Direct remote drains can overlap the CPU teardown callback. */
++void lru_add_drain_cpu_dead(int cpu)
++{
++	if (pwlocks_enabled())
++		pw_lock(&cpu_fbatches.lock, cpu);
++	lru_add_drain_cpu(cpu);
++	if (pwlocks_enabled())
++		pw_unlock(&cpu_fbatches.lock, cpu);
++}
++
+ /**
+  * deactivate_file_folio() - Deactivate a file folio.
+  * @folio: Folio to deactivate.
+diff --git a/mm/internal.h b/mm/internal.h
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -58,6 +58,7 @@
+ void lru_cache_disable(void);
+ void lru_add_drain(void);
+ void lru_add_drain_cpu(int cpu);
++void lru_add_drain_cpu_dead(int cpu);
+ void lru_add_drain_cpu_zone(struct zone *zone);
+ void folio_deactivate(struct folio *folio);
+ void folio_mark_lazyfree(struct folio *folio);
+diff --git a/mm/mlock.c b/mm/mlock.c
+--- a/mm/mlock.c
++++ b/mm/mlock.c
+@@ -235,6 +235,10 @@
+ 	struct folio_batch *fbatch;
+ 
+ 	WARN_ON_ONCE(cpu_online(cpu));
++	if (pwlocks_enabled()) {
++		mlock_drain_cpu(cpu);
++		return;
++	}
+ 	fbatch = &per_cpu(mlock_fbatch.fbatch, cpu);
+ 	if (folio_batch_count(fbatch))
+ 		mlock_folio_batch(fbatch);
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -6532,7 +6532,7 @@
+ {
+ 	struct zone *zone;
+ 
+-	lru_add_drain_cpu(cpu);
++	lru_add_drain_cpu_dead(cpu);
+ 	mlock_drain_offline(cpu);
+ 	drain_pages(cpu);
+ 
 diff --git a/mm/slub.c b/mm/slub.c
 --- a/mm/slub.c
 +++ b/mm/slub.c
-@@ -2921,13 +2921,17 @@
+@@ -2953,13 +2953,17 @@
   *
   * Returns how many objects are remaining to be flushed
   */
@@ -117,7 +163,7 @@ diff --git a/mm/slub.c b/mm/slub.c
  	pcs = per_cpu_ptr(s->cpu_sheaves, cpu);
  	sheaf = pcs->main;
  
-@@ -2938,7 +2942,10 @@
+@@ -2970,7 +2974,10 @@
  
  	remaining = sheaf->size;
  
@@ -129,7 +175,7 @@ diff --git a/mm/slub.c b/mm/slub.c
  
  	__kmem_cache_free_bulk(s, batch, &objects[0]);
  
-@@ -2954,7 +2961,7 @@
+@@ -2986,7 +2993,7 @@
  	do {
  		pw_lock(&s->cpu_sheaves->lock, cpu);
  
@@ -138,7 +184,7 @@ diff --git a/mm/slub.c b/mm/slub.c
  
  	} while (remaining);
  }
-@@ -2973,8 +2980,7 @@
+@@ -3005,8 +3012,7 @@
  
  		ret = true;
  
@@ -147,61 +193,4 @@ diff --git a/mm/slub.c b/mm/slub.c
 +		remaining = __sheaf_flush_main_batch(s, smp_processor_id(), true);
  
  	} while (remaining);
- 
-diff --git a/mm/folio.c b/mm/folio.c
---- a/mm/folio.c
-+++ b/mm/folio.c
-@@ -667,6 +667,16 @@
- 	folio_activate_drain(cpu);
- }
- 
-+/* Direct remote drains can overlap the CPU teardown callback. */
-+void lru_add_drain_cpu_dead(int cpu)
-+{
-+	if (pwlocks_enabled())
-+		pw_lock(&cpu_fbatches.lock, cpu);
-+	lru_add_drain_cpu(cpu);
-+	if (pwlocks_enabled())
-+		pw_unlock(&cpu_fbatches.lock, cpu);
-+}
-+
- /**
-  * deactivate_file_folio() - Deactivate a file folio.
-  * @folio: Folio to deactivate.
-diff --git a/mm/mlock.c b/mm/mlock.c
---- a/mm/mlock.c
-+++ b/mm/mlock.c
-@@ -235,6 +235,10 @@
- 	struct folio_batch *fbatch;
- 
- 	WARN_ON_ONCE(cpu_online(cpu));
-+	if (pwlocks_enabled()) {
-+		mlock_drain_cpu(cpu);
-+		return;
-+	}
- 	fbatch = &per_cpu(mlock_fbatch.fbatch, cpu);
- 	if (folio_batch_count(fbatch))
- 		mlock_folio_batch(fbatch);
-diff --git a/mm/internal.h b/mm/internal.h
---- a/mm/internal.h
-+++ b/mm/internal.h
-@@ -61,6 +61,7 @@
- void lru_cache_disable(void);
- void lru_add_drain(void);
- void lru_add_drain_cpu(int cpu);
-+void lru_add_drain_cpu_dead(int cpu);
- void lru_add_drain_cpu_zone(struct zone *zone);
- void folio_deactivate(struct folio *folio);
- void folio_mark_lazyfree(struct folio *folio);
-diff --git a/mm/page_alloc.c b/mm/page_alloc.c
---- a/mm/page_alloc.c
-+++ b/mm/page_alloc.c
-@@ -6464,7 +6464,7 @@
- {
- 	struct zone *zone;
- 
--	lru_add_drain_cpu(cpu);
-+	lru_add_drain_cpu_dead(cpu);
- 	mlock_drain_offline(cpu);
- 	drain_pages(cpu);
  

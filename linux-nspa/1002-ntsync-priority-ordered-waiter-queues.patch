@@ -1,9 +1,17 @@
---- a/drivers/misc/ntsync.c	2026-04-12 21:30:34.087180713 -0500
-+++ b/drivers/misc/ntsync.c	2026-04-12 21:31:24.524633210 -0500
-@@ -197,6 +197,28 @@
+NSPA 7.4 rebase of 1002-ntsync-priority-ordered-waiter-queues.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
+
+
+diff --git a/drivers/misc/ntsync.c b/drivers/misc/ntsync.c
+--- a/drivers/misc/ntsync.c
++++ b/drivers/misc/ntsync.c
+@@ -196,6 +196,28 @@
+ static void obj_unlock(struct ntsync_obj *obj)
+ {
  	raw_spin_unlock(&obj->lock);
- }
- 
++}
++
 +/*
 + * Insert waiter into list ordered by task priority (highest first).
 + * Same-priority waiters are FIFO within their priority level.
@@ -24,12 +32,10 @@
 +		}
 +	}
 +	list_add_tail(&new_entry->node, head);
-+}
-+
+ }
+ 
  static bool ntsync_lock_obj(struct ntsync_device *dev, struct ntsync_obj *obj)
- {
- 	bool all;
-@@ -968,7 +990,7 @@
+@@ -974,7 +996,7 @@
  		struct ntsync_obj *obj = entry->obj;
  
  		all = ntsync_lock_obj(dev, obj);
@@ -38,7 +44,7 @@
  		ntsync_unlock_obj(dev, obj, all);
  	}
  
-@@ -1062,7 +1084,7 @@
+@@ -1068,7 +1090,7 @@
  		struct ntsync_obj *obj = entry->obj;
  
  		dev_lock_obj(dev, obj);

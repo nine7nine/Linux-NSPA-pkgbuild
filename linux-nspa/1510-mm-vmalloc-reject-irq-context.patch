@@ -1,52 +1,19 @@
+NSPA 7.4 rebase of 1510-mm-vmalloc-reject-irq-context.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 6700cf10f7140dde3303a4aa083cd1cabbc81ec7 Mon Sep 17 00:00:00 2001
 From: Uladzislau Rezki (Sony) <urezki@gmail.com>
 Date: Tue Dec 01 18:37:27 2026 +0100
 Subject: [PATCH] mm/vmalloc: bail out if in softirq context
-
-vmalloc() is not allowed to be invoked from the NMI, hard-irq and softirq
-contexts because doing so may deadlock on internal locks.
-
-Commit 04aa71da5f35 ("mm/vmalloc: do not trigger BUG() on BH disabled
-context") replaced the deprecated in_interrupt() macro with explicit
-in_nmi() and in_hardirq() checks, but unintentionally dropped the softirq
-context check.
-
-Example:
-
-<snip>
-vzalloc() in a task
- spin_lock(&vn->busy.lock)
-  <------ Hard irq
-   irq_exit()
-    process softirq on the same CPU
-     vmalloc()
-      spin_lock(&vn->busy.lock)
-       spins forever
-<snip>
-
-Restore the original context restriction including BH-disabled task
-context.
-
-Use WARN_ON_ONCE() and return NULL instead of BUG_ON(), so invalid callers
-are reported without triggering a BUG.
-
 Link: https://patch.msgid.link/20261201173727.90526-1-urezki@gmail.com
-Fixes: 04aa71da5f35 ("mm/vmalloc: do not trigger BUG() on BH disabled context")
 Signed-off-by: Uladzislau Rezki (Sony) <urezki@gmail.com>
 Signed-off-by: Andrew Morton <akpm@linux-foundation.org>
 Reviewed-by: Baoquan He <baoquan.he@linux.dev>
-Cc: David Hildenbrand (Arm) <david@kernel.org>
 
- mm/vmalloc.c |    7 ++++++-
- 1 file changed, 6 insertions(+), 1 deletion(-)
-
-
----
 diff --git a/mm/vmalloc.c b/mm/vmalloc.c
-index 6865ebb..70bd027 100644
 --- a/mm/vmalloc.c
 +++ b/mm/vmalloc.c
-@@ -3266,7 +3266,12 @@ struct vm_struct *__get_vm_area_node(unsigned long size,
+@@ -3266,7 +3266,12 @@
  	struct vm_struct *area;
  	unsigned long requested_size = size;
  

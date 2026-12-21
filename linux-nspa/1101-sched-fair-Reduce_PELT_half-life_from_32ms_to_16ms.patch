@@ -1,17 +1,13 @@
+NSPA 7.4 rebase of 1101-sched-fair-Reduce_PELT_half-life_from_32ms_to_16ms.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 42ea098c02cfa22a1939646398befc6199b4fe35 Mon Sep 17 00:00:00 2001
 From: Sultan Alsawaf <sultan@kerneltoast.com>
 Date: Sun, 22 Oct 2023 14:12:46 -0700
 Subject: [PATCH] sched/fair: Reduce PELT half-life from 32 ms to 16 ms
-
-Ramping up faster should improve interactivity. Reduce the PELT half-life
-from 32 ms to 16 ms to achieve this.
-
 Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
----
- 0 files changed
 
 diff --git a/kernel/sched/sched-pelt.h b/kernel/sched/sched-pelt.h
-index 6803cfe..1f565b3 100644
 --- a/kernel/sched/sched-pelt.h
 +++ b/kernel/sched/sched-pelt.h
 @@ -3,13 +3,10 @@

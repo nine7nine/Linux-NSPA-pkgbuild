@@ -1,29 +1,17 @@
+NSPA 7.4 rebase of 1302-mm-swap-move-bh-draining-into-a-separate-workqueue.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From 6d40d58af8eb216063f500b7eb4a628b5470a002 Mon Sep 17 00:00:00 2001
 From: Marcelo Tosatti <mtosatti@redhat.com>
 Date: Sun, 8 Nov 2026 22:04:39 +0000
 Subject: [PATCH 2/5] mm/swap: move bh draining into a separate workqueue
-
-Separate the bh draining into a separate workqueue
-(from the mm lru draining), so that its possible to switch
-the mm lru draining to QPW.
-
-To switch bh draining to QPW, it would be necessary to add
-a spinlock to addition of bhs to percpu cache, and that is a
-very hot path.
-
 Signed-off-by: Marcelo Tosatti <mtosatti@redhat.com>
 Signed-off-by: Leonardo Bras <leobras.c@gmail.com>
-[ Ported to 7.3.1, where the LRU drain lives in mm/folio.c;
-  kept the data_race() wrapper on the batch checks ]
----
- mm/folio.c | 52 +++++++++++++++++++++++++++++++++++++---------------
- 1 file changed, 37 insertions(+), 15 deletions(-)
 
 diff --git a/mm/folio.c b/mm/folio.c
-index 50a6dbe55..fd896319c 100644
 --- a/mm/folio.c
 +++ b/mm/folio.c
-@@ -726,12 +726,11 @@ void lru_add_drain(void)
+@@ -753,12 +753,11 @@
   * the same cpu. It shouldn't be a problem in !SMP case since
   * the core is only one and the locks will disable preemption.
   */
@@ -37,15 +25,17 @@ index 50a6dbe55..fd896319c 100644
  	mlock_drain_local();
  }
  
-@@ -750,10 +749,17 @@ static DEFINE_PER_CPU(struct work_struct, lru_add_drain_work);
+@@ -777,10 +776,17 @@
  
  static void lru_add_drain_per_cpu(struct work_struct *dummy)
  {
 -	lru_add_and_bh_lrus_drain();
-+	lru_add_mm_drain();
- }
- 
+-}
+-
 -static bool cpu_needs_drain(unsigned int cpu)
++	lru_add_mm_drain();
++}
++
 +static DEFINE_PER_CPU(struct work_struct, bh_add_drain_work);
 +
 +static void bh_add_drain_per_cpu(struct work_struct *dummy)
@@ -57,7 +47,7 @@ index 50a6dbe55..fd896319c 100644
  {
  	struct cpu_fbatches *fbatches = &per_cpu(cpu_fbatches, cpu);
  
-@@ -764,8 +770,12 @@ static bool cpu_needs_drain(unsigned int cpu)
+@@ -791,8 +797,12 @@
  			 folio_batch_count(&fbatches->lru_deactivate) ||
  			 folio_batch_count(&fbatches->lru_lazyfree) ||
  			 folio_batch_count(&fbatches->lru_activate) ||
@@ -72,7 +62,7 @@ index 50a6dbe55..fd896319c 100644
  }
  
  /*
-@@ -788,7 +798,7 @@ static inline void __lru_add_drain_all(bool force_all_cpus)
+@@ -815,7 +825,7 @@
  	 * each CPU.
  	 */
  	static unsigned int lru_drain_gen;
@@ -81,7 +71,7 @@ index 50a6dbe55..fd896319c 100644
  	static DEFINE_MUTEX(lock);
  	unsigned cpu, this_gen;
  
-@@ -853,20 +863,31 @@ static inline void __lru_add_drain_all(bool force_all_cpus)
+@@ -880,19 +890,30 @@
  	WRITE_ONCE(lru_drain_gen, lru_drain_gen + 1);
  	smp_mb();
  
@@ -90,6 +80,11 @@ index 50a6dbe55..fd896319c 100644
 +	cpumask_clear(&has_bh_work);
  	for_each_online_cpu(cpu) {
 -		struct work_struct *work = &per_cpu(lru_add_drain_work, cpu);
+-
+-		if (cpu_needs_drain(cpu)) {
+-			INIT_WORK(work, lru_add_drain_per_cpu);
+-			queue_work_on(cpu, mm_percpu_wq, work);
+-			__cpumask_set_cpu(cpu, &has_work);
 +		struct work_struct *mm_work = &per_cpu(lru_add_drain_work, cpu);
 +		struct work_struct *bh_work = &per_cpu(bh_add_drain_work, cpu);
 +
@@ -97,30 +92,27 @@ index 50a6dbe55..fd896319c 100644
 +			INIT_WORK(mm_work, lru_add_drain_per_cpu);
 +			queue_work_on(cpu, mm_percpu_wq, mm_work);
 +			__cpumask_set_cpu(cpu, &has_mm_work);
-+		}
- 
--		if (cpu_needs_drain(cpu)) {
--			INIT_WORK(work, lru_add_drain_per_cpu);
--			queue_work_on(cpu, mm_percpu_wq, work);
--			__cpumask_set_cpu(cpu, &has_work);
+ 		}
+-	}
+-
+-	for_each_cpu(cpu, &has_work)
++
 +		if (cpu_needs_bh_drain(cpu)) {
 +			INIT_WORK(bh_work, bh_add_drain_per_cpu);
 +			queue_work_on(cpu, mm_percpu_wq, bh_work);
 +			__cpumask_set_cpu(cpu, &has_bh_work);
- 		}
- 	}
- 
--	for_each_cpu(cpu, &has_work)
++		}
++	}
++
 +	for_each_cpu(cpu, &has_mm_work)
  		flush_work(&per_cpu(lru_add_drain_work, cpu));
- 
++
 +	for_each_cpu(cpu, &has_bh_work)
 +		flush_work(&per_cpu(bh_add_drain_work, cpu));
-+
+ 
  done:
  	mutex_unlock(&lock);
- }
-@@ -959,7 +980,8 @@ void lru_cache_disable(void)
+@@ -986,7 +1007,8 @@
  #ifdef CONFIG_SMP
  	__lru_add_drain_all(true);
  #else
@@ -130,6 +122,3 @@ index 50a6dbe55..fd896319c 100644
  #endif
  }
  
--- 
-2.43.0
-

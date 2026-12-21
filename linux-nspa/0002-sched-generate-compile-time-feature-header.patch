@@ -1,19 +1,15 @@
+NSPA 7.4 rebase of 0002-sched-generate-compile-time-feature-header.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From da65c59f47f784f406cf951bed41adb2d6c9b142 Mon Sep 17 00:00:00 2001
 From: jordan Johnston <johnstonljordan@gmail.com>
 Date: Sun, 5 Apr 2026 20:03:31 -0500
 Subject: [PATCH 2/3] sched: generate compile-time feature header
 
----
- Kbuild                | 18 +++++++++++++++++-
- init/Kconfig          | 13 +++++++++++++
- kernel/sched/Makefile | 18 ++++++++++++++++++
- 3 files changed, 48 insertions(+), 1 deletion(-)
-
 diff --git a/Kbuild b/Kbuild
-index 13324b4bb..2c07d7381 100644
 --- a/Kbuild
 +++ b/Kbuild
-@@ -37,10 +37,26 @@ $(offsets-file): arch/$(SRCARCH)/kernel/asm-offsets.s FORCE
+@@ -37,10 +37,26 @@
  # Generate rq-offsets.h
  
  rq-offsets-file := include/generated/rq-offsets.h
@@ -42,13 +38,13 @@ index 13324b4bb..2c07d7381 100644
  $(rq-offsets-file): kernel/sched/rq-offsets.s FORCE
  	$(call filechk,offsets,__RQ_OFFSETS_H__)
 diff --git a/init/Kconfig b/init/Kconfig
-index fa79feb8f..3efc79262 100644
 --- a/init/Kconfig
 +++ b/init/Kconfig
-@@ -918,6 +918,19 @@ config SCHED_PROXY_EXEC
+@@ -748,6 +748,19 @@
+ 	help
  	  This option enables proxy execution, a mechanism for mutex-owning
  	  tasks to inherit the scheduling context of higher priority waiters.
- 
++
 +config SCHED_FEAT_COMPILE_TIME
 +	bool "Compile scheduler features to constants"
 +	help
@@ -61,15 +57,13 @@ index fa79feb8f..3efc79262 100644
 +
 +	  The generated header is rebuilt automatically when kernel/sched/
 +	  features.h or kernel/sched/features.override changes.
-+
+ 
  endmenu
  
- #
 diff --git a/kernel/sched/Makefile b/kernel/sched/Makefile
-index 8ae86371d..d7d112c74 100644
 --- a/kernel/sched/Makefile
 +++ b/kernel/sched/Makefile
-@@ -37,3 +37,21 @@ obj-y += core.o
+@@ -40,3 +40,21 @@
  obj-y += fair.o
  obj-y += build_policy.o
  obj-y += build_utility.o
@@ -91,6 +85,3 @@ index 8ae86371d..d7d112c74 100644
 +ifdef CONFIG_SCHED_FEAT_COMPILE_TIME
 +$(obj)/%.o $(obj)/%.s: $(obj)/../../include/generated/sched/features_compile.h
 +endif
--- 
-2.53.0
-

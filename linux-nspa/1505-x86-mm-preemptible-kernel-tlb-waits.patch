@@ -1,133 +1,25 @@
+NSPA 7.4 rebase of 1505-x86-mm-preemptible-kernel-tlb-waits.patch.
+Upstream-equivalent changes are omitted; remaining code is preserved.
+
 From: Chuyi Zhou <zhouchuyi@bytedance.com>
 Date: Tue, 10 Nov 2026 16:28:02 +0800
 Subject: [PATCH RESEND v3 1/5] x86/mm: Account for remote kernel TLB flush requests
-Message-ID: <d192b9b8288ad0a4460254048209b1414a136220.1794235715.git.zhouchuyi@bytedance.com>
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-NR_TLB_REMOTE_FLUSH counts requests to invalidate TLB entries on other
-CPUs. flush_tlb_all() and native_flush_tlb_multi() account for these
-requests, but flush_tlb_kernel_range() bypasses both functions and does
-not update the counter. Kernel range flushes are therefore missing from
-the sender-side statistics, including ranges promoted to a full flush.
-
-Count each request in kernel_tlb_flush_all() and
-kernel_tlb_flush_range(). Account for both IPI and INVLPGB backends, as
-flush_tlb_all() already does, and count once per request regardless of
-the number of target CPUs or invalidation instructions.
-
 Signed-off-by: Chuyi Zhou <zhouchuyi@bytedance.com>
 Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
----
- arch/x86/mm/tlb.c | 4 ++++
- 1 file changed, 4 insertions(+)
-
-diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
-index 53dcab39566f..a3c0f94e0451 100644
---- a/arch/x86/mm/tlb.c
-+++ b/arch/x86/mm/tlb.c
-@@ -1494,6 +1494,8 @@ static void do_kernel_range_flush(void *info)
- 
- static void kernel_tlb_flush_all(struct flush_tlb_info *info)
- {
-+	count_vm_tlb_event(NR_TLB_REMOTE_FLUSH);
-+
- 	if (cpu_feature_enabled(X86_FEATURE_INVLPGB))
- 		invlpgb_flush_all();
- 	else
-@@ -1502,6 +1504,8 @@ static void kernel_tlb_flush_all(struct flush_tlb_info *info)
- 
- static void kernel_tlb_flush_range(struct flush_tlb_info *info)
- {
-+	count_vm_tlb_event(NR_TLB_REMOTE_FLUSH);
-+
- 	if (cpu_feature_enabled(X86_FEATURE_INVLPGB))
- 		invlpgb_kernel_range_flush(info);
- 	else
-
-From: Chuyi Zhou <zhouchuyi@bytedance.com>
 Date: Tue, 10 Nov 2026 16:28:03 +0800
 Subject: [PATCH RESEND v3 2/5] x86/mm: Share the full TLB flush dispatch
-Message-ID: <82007208d7f0b0098b6b0c6d791664fe92b40639.1794235715.git.zhouchuyi@bytedance.com>
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-flush_tlb_all() and kernel_tlb_flush_all() select the same INVLPGB or
-IPI backend and account for the same sender-side event. Keeping two
-implementations duplicates the backend selection and accounting.
-
-Use flush_tlb_all() for kernel ranges promoted to a full flush and
-remove kernel_tlb_flush_all(). Share the existing backend dispatch and
-event accounting so each request is counted once.
-
-Signed-off-by: Chuyi Zhou <zhouchuyi@bytedance.com>
-Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
----
- arch/x86/mm/tlb.c | 12 +-----------
- 1 file changed, 1 insertion(+), 11 deletions(-)
-
-diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
-index a3c0f94e0451..9a7465a0065f 100644
---- a/arch/x86/mm/tlb.c
-+++ b/arch/x86/mm/tlb.c
-@@ -1492,16 +1492,6 @@ static void do_kernel_range_flush(void *info)
- 		flush_tlb_one_kernel(addr);
- }
- 
--static void kernel_tlb_flush_all(struct flush_tlb_info *info)
--{
--	count_vm_tlb_event(NR_TLB_REMOTE_FLUSH);
--
--	if (cpu_feature_enabled(X86_FEATURE_INVLPGB))
--		invlpgb_flush_all();
--	else
--		on_each_cpu(do_flush_tlb_all, NULL, 1);
--}
--
- static void kernel_tlb_flush_range(struct flush_tlb_info *info)
- {
- 	count_vm_tlb_event(NR_TLB_REMOTE_FLUSH);
-@@ -1521,7 +1511,7 @@ void flush_tlb_kernel_range(unsigned long start, unsigned long end)
- 			    TLB_GENERATION_INVALID);
- 
- 	if (info.end == TLB_FLUSH_ALL)
--		kernel_tlb_flush_all(&info);
-+		flush_tlb_all();
- 	else
- 		kernel_tlb_flush_range(&info);
- }
-
-From: Chuyi Zhou <zhouchuyi@bytedance.com>
 Date: Tue, 10 Nov 2026 16:28:04 +0800
 Subject: [PATCH RESEND v3 3/5] x86/mm: Extract the TLB range flush threshold check
-Message-ID: <fd6a8920a01811413788cbb2ad80239b058a5c86.1794235715.git.zhouchuyi@bytedance.com>
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-The decision to replace a range flush with a full flush is embedded in
-init_flush_tlb_info(). Both mm and kernel flushes use this policy, but
-the kernel path only needs the range and the decision, without the
-mm-specific descriptor initialization.
-
-Extract the threshold predicate into tlb_range_exceeds_ceiling()
-and use it in init_flush_tlb_info(). Preserve the unsigned range
-arithmetic, right-shift rounding and strict greater-than comparison.
-Descriptor initialization and both flush paths remain unchanged.
-
-Signed-off-by: Chuyi Zhou <zhouchuyi@bytedance.com>
-Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
----
- arch/x86/mm/tlb.c | 8 +++++++-
- 1 file changed, 7 insertions(+), 1 deletion(-)
+Date: Tue, 10 Nov 2026 16:28:05 +0800
+Subject: [PATCH RESEND v3 4/5] x86/mm: Initialize kernel TLB flush requests directly
+Link: https://lore.kernel.org/20260522104818.CbT5fyN8@linutronix.de/
+Date: Tue, 10 Nov 2026 16:28:06 +0800
+Subject: [PATCH RESEND v3 5/5] x86/mm: Re-enable preemption before waiting for kernel TLB flushes
 
 diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
-index 9a7465a0065f..7ed4e5cbd563 100644
 --- a/arch/x86/mm/tlb.c
 +++ b/arch/x86/mm/tlb.c
-@@ -1379,6 +1379,12 @@ void flush_tlb_multi(const struct cpumask *cpumask,
+@@ -1379,6 +1379,12 @@
   */
  unsigned long tlb_single_page_flush_ceiling __read_mostly = 33;
  
@@ -140,7 +32,7 @@ index 9a7465a0065f..7ed4e5cbd563 100644
  static void init_flush_tlb_info(struct flush_tlb_info *info,
  				struct mm_struct *mm,
  				unsigned long start, unsigned long end,
-@@ -1389,7 +1395,7 @@ static void init_flush_tlb_info(struct flush_tlb_info *info,
+@@ -1389,7 +1395,7 @@
  	 * If the number of flushes is so large that a full flush
  	 * would be faster, do a full flush.
  	 */
@@ -149,100 +41,7 @@ index 9a7465a0065f..7ed4e5cbd563 100644
  		start	= 0;
  		end	= TLB_FLUSH_ALL;
  	}
-
-From: Chuyi Zhou <zhouchuyi@bytedance.com>
-Date: Tue, 10 Nov 2026 16:28:05 +0800
-Subject: [PATCH RESEND v3 4/5] x86/mm: Initialize kernel TLB flush requests directly
-Message-ID: <94d14cc291eaf039f838627d7ede31d9dfa07eaf.1794235715.git.zhouchuyi@bytedance.com>
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-flush_tlb_kernel_range() uses init_flush_tlb_info(), which records
-initiating_cpu with smp_processor_id(). The kernel flush callbacks do
-not use this field, but initializing it in a preemptible context would
-trigger the CPU-pinning check.
-
-Prepare for allowing preemption during the IPI completion wait by
-initializing start and end directly in struct flush_tlb_info and using
-the shared threshold predicate to select full or range flushes. Keep the
-outer preemption guard unchanged.
-
-Signed-off-by: Chuyi Zhou <zhouchuyi@bytedance.com>
-Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
-Link: https://lore.kernel.org/20260522104818.CbT5fyN8@linutronix.de/
----
- arch/x86/mm/tlb.c | 9 +++++----
- 1 file changed, 5 insertions(+), 4 deletions(-)
-
-diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
-index 7ed4e5cbd563..97a53a6ce50d 100644
---- a/arch/x86/mm/tlb.c
-+++ b/arch/x86/mm/tlb.c
-@@ -1510,13 +1510,14 @@ static void kernel_tlb_flush_range(struct flush_tlb_info *info)
- 
- void flush_tlb_kernel_range(unsigned long start, unsigned long end)
- {
--	struct flush_tlb_info info;
-+	struct flush_tlb_info info = {
-+		.start = start,
-+		.end = end,
-+	};
- 
- 	guard(preempt)();
--	init_flush_tlb_info(&info, NULL, start, end, PAGE_SHIFT, false,
--			    TLB_GENERATION_INVALID);
- 
--	if (info.end == TLB_FLUSH_ALL)
-+	if (tlb_range_exceeds_ceiling(start, end, PAGE_SHIFT))
- 		flush_tlb_all();
- 	else
- 		kernel_tlb_flush_range(&info);
-
-From: Chuyi Zhou <zhouchuyi@bytedance.com>
-Date: Tue, 10 Nov 2026 16:28:06 +0800
-Subject: [PATCH RESEND v3 5/5] x86/mm: Re-enable preemption before waiting for kernel TLB flushes
-Message-ID: <7d7ddfa8e7dfe4e3d8923545929b632688442fb0.1794235715.git.zhouchuyi@bytedance.com>
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
-
-flush_tlb_kernel_range() uses on_each_cpu() to synchronously flush
-kernel mappings on all online CPUs when using the IPI backend.
-
-The synchronous wait can become longer as the number of online CPUs
-grows, and a remote CPU with interrupts disabled can further delay
-completion. Preemption remains disabled throughout this wait, delaying
-higher-priority tasks on the initiating CPU. The outer guard prevents
-the SMP layer from making its final completion wait preemptible.
-
-The flush_tlb_info descriptor is allocated on the caller's stack and
-remains valid until on_each_cpu() returns. The SMP layer protects CPU
-selection, IPI queueing and local callback execution, so the kernel
-flush caller does not need to remain pinned while waiting for remote
-completion.
-
-INVLPGB requires separate protection: TLBSYNC only waits for operations
-issued on the same CPU. Disable preemption inside
-invlpgb_kernel_range_flush() across the broadcast loop and TLBSYNC.
-The full-flush helper invlpgb_flush_all() already provides this
-protection.
-
-Remove the outer preemption guard from flush_tlb_kernel_range() so the
-IPI completion wait can be preempted when the caller's context allows
-it. Keep both flush backends synchronous.
-
-Signed-off-by: Chuyi Zhou <zhouchuyi@bytedance.com>
-Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
----
- arch/x86/mm/tlb.c | 5 +++--
- 1 file changed, 3 insertions(+), 2 deletions(-)
-
-diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
-index 97a53a6ce50d..1631ef370e91 100644
---- a/arch/x86/mm/tlb.c
-+++ b/arch/x86/mm/tlb.c
-@@ -1474,6 +1474,9 @@ static void invlpgb_kernel_range_flush(struct flush_tlb_info *info)
+@@ -1468,6 +1474,9 @@
  {
  	unsigned long addr, nr;
  
@@ -252,13 +51,44 @@ index 97a53a6ce50d..1631ef370e91 100644
  	for (addr = info->start; addr < info->end; addr += nr << PAGE_SHIFT) {
  		nr = (info->end - addr) >> PAGE_SHIFT;
  
-@@ -1515,8 +1518,6 @@ void flush_tlb_kernel_range(unsigned long start, unsigned long end)
- 		.end = end,
- 	};
+@@ -1492,16 +1501,10 @@
+ 		flush_tlb_one_kernel(addr);
+ }
  
--	guard(preempt)();
+-static void kernel_tlb_flush_all(struct flush_tlb_info *info)
+-{
+-	if (cpu_feature_enabled(X86_FEATURE_INVLPGB))
+-		invlpgb_flush_all();
+-	else
+-		on_each_cpu(do_flush_tlb_all, NULL, 1);
+-}
 -
- 	if (tlb_range_exceeds_ceiling(start, end, PAGE_SHIFT))
- 		flush_tlb_all();
+ static void kernel_tlb_flush_range(struct flush_tlb_info *info)
+ {
++	count_vm_tlb_event(NR_TLB_REMOTE_FLUSH);
++
+ 	if (cpu_feature_enabled(X86_FEATURE_INVLPGB))
+ 		invlpgb_kernel_range_flush(info);
  	else
-
+@@ -1510,14 +1513,13 @@
+ 
+ void flush_tlb_kernel_range(unsigned long start, unsigned long end)
+ {
+-	struct flush_tlb_info info;
+-
+-	guard(preempt)();
+-	init_flush_tlb_info(&info, NULL, start, end, PAGE_SHIFT, false,
+-			    TLB_GENERATION_INVALID);
+-
+-	if (info.end == TLB_FLUSH_ALL)
+-		kernel_tlb_flush_all(&info);
++	struct flush_tlb_info info = {
++		.start = start,
++		.end = end,
++	};
++
++	if (tlb_range_exceeds_ceiling(start, end, PAGE_SHIFT))
++		flush_tlb_all();
+ 	else
+ 		kernel_tlb_flush_range(&info);
+ }

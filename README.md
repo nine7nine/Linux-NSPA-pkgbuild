@@ -8,7 +8,7 @@ This repo contains customized PREEMPT_RT kernel packages that have additional
 patchwork and out-of-tree features added. Patchwork taken from CachyOS, Intel,
 Google, KernelToast, Mainline/Upstream and various other sources.
 
-Current package: Linux-7.3.9-rt2-2-nspa.
+Current package: Linux-7.4.0-1-nspa (Arch package 7.4-1).
 
 ### Features/Patchwork:
 
@@ -50,6 +50,7 @@ NTsync, 1000 Hz ticks and multigenerational LRU. GCC LTO and PW-based memcg
 drains are enabled by default in the PKGBUILD. The build requires GCC 16 or
 newer; leave `_gcc_lto=` empty for a non-LTO build or `_memcg_pw=` empty for stock
 memcg drains. The NTsync extensions are intended for Wine-NSPA.
+Android Binder/Waydroid support is disabled in both configurations.
 
 A generic config can be used by leaving this option empty (in PKGBUILD):
 
